@@ -20,6 +20,7 @@ window.__ModuleLoader__.load({
       dshAuto: '自动（第一个可用模型）',
       dshNotReady: 'DSH 模型服务还没就绪，保存后重试一次',
       dshNoModel: 'DSH 没有可用模型（先在 设置 → 模型 里配置）',
+      forceModelHint: '模型由面板决定：调用方写什么模型名都当占位符，一律用上面选的提供方与模型（适合只发固定模型名的第三方工具）',
       refreshDsh: '刷新 DSH 模型',
       upstream: '上游地址',
       upstreamHint: 'OpenAI 兼容服务的根地址，例如 https://api.deepseek.com',
@@ -122,6 +123,7 @@ window.__ModuleLoader__.load({
       dshAuto: 'Auto (first available model)',
       dshNotReady: 'DSH model service is not ready yet; save and retry',
       dshNoModel: 'DSH exposes no models — configure one under Settings → Models',
+      forceModelHint: 'Model is chosen here: whatever model name the caller sends is a placeholder, the provider/model above is always used (handy for third-party tools with a fixed model name)',
       refreshDsh: 'Refresh DSH models',
       upstream: 'Base URL',
       upstreamHint: 'OpenAI-compatible root, e.g. https://api.deepseek.com',
@@ -342,6 +344,7 @@ window.__ModuleLoader__.load({
         model: data.settings.model ?? '',
         dshProvider: data.settings.dshProvider ?? '',
         dshModel: data.settings.dshModel ?? '',
+        forceModel: data.settings.forceModel === true,
         routePrefix: data.settings.routePrefix ?? '/v1',
         apiKey: '',
       }
@@ -412,6 +415,7 @@ window.__ModuleLoader__.load({
           model: form.model,
           dshProvider: form.dshProvider,
           dshModel: form.dshModel,
+          forceModel: form.forceModel === true,
           routePrefix: form.routePrefix,
         }
         if (form.apiKey !== '') body.apiKey = form.apiKey
@@ -528,6 +532,7 @@ window.__ModuleLoader__.load({
       }
 
       const set = (key) => (event) => setForm({ ...form, [key]: event.target.value })
+      const setCheck = (key) => (event) => setForm({ ...form, [key]: event.target.checked })
       const modelOptions = Array.from(new Set([...snapshot.models, snapshot.settings.model].filter(Boolean)))
       const num = (field, label) =>
         h(
@@ -762,6 +767,12 @@ window.__ModuleLoader__.load({
                   h('button', { style: s.button, disabled: busy !== '', onClick: refreshDsh }, t('refreshDsh')),
                 ),
                 h('div', { key: 'dsh-model-hint', style: s.muted }, dshModels.length === 0 ? t('dshNoModel') : t('dshHint')),
+                h(
+                  'label',
+                  { key: 'force-model', style: { display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 10, cursor: 'pointer' } },
+                  h('input', { type: 'checkbox', checked: form.forceModel === true, onChange: setCheck('forceModel') }),
+                  h('span', { style: s.muted }, t('forceModelHint')),
+                ),
               ]
             : [
                 h(

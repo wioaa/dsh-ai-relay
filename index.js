@@ -69,6 +69,7 @@ const DEFAULTS = {
   model: '',
   dshProvider: '',
   dshModel: '',
+  forceModel: false,
   routePrefix: '/v1',
   timeoutMs: 180000,
   maxBodyBytes: 8 * 1024 * 1024,
@@ -277,6 +278,7 @@ function normalizeSettings(raw) {
     model: String(merged.model ?? '').trim(),
     dshProvider: String(merged.dshProvider ?? '').trim(),
     dshModel: String(merged.dshModel ?? '').trim(),
+    forceModel: merged.forceModel === true,
     routePrefix: normalizePrefix(merged.routePrefix),
     timeoutMs: number(merged.timeoutMs, DEFAULTS.timeoutMs, 1000),
     maxBodyBytes: number(merged.maxBodyBytes, DEFAULTS.maxBodyBytes, 1024),
@@ -779,12 +781,24 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
 
   const wanted = typeof body.model === 'string' ? body.model.trim() : ''
   let entry = null
-  if (wanted !== '') {
+  // forceModel：模型选择完全由本面板决定，调用方给的 model 只当占位名（原样回显）。
+  if (settings.forceModel) {
+    if (settings.dshProvider !== '' && settings.dshModel !== '') {
+      entry = catalog.models.find((item) => item.provider === settings.dshProvider && item.id === settings.dshModel) ?? null
+    }
+    if (entry === null && settings.dshProvider !== '') {
+      entry = catalog.models.find((item) => item.provider === settings.dshProvider) ?? null
+    }
+    if (entry === null && settings.dshModel !== '') {
+      entry = catalog.models.find((item) => item.id === settings.dshModel) ?? null
+    }
+  }
+  if (entry === null && wanted !== '') {
     entry =
       catalog.models.find((item) => item.id === wanted) ??
       catalog.models.find((item) => `${item.provider}/${item.id}` === wanted) ??
       null
-    if (entry === null) {
+    if (entry === null && !settings.forceModel) {
       pushRecent({ at: Date.now(), path, status: 400, ms: 0, token: token.label, outcome: `模型不存在：${wanted}` })
       return apiError(response, 400, `dsh-ai-relay: DSH 里没有模型 ${wanted}`, 'model_not_found')
     }
@@ -797,12 +811,12 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
   }
   if (entry === null) entry = catalog.models[0]
 
-  // 兼容 opencode2dsh：同一个模型 id 在两个提供方都有时，优先走 opencode2dsh——
-  // opencode-go 通道把请求直接发到 Zen，却缺少 CLI 的会话头，会被判 MissingSessionID。
-  // 用户显式写了 provider/model 时尊重用户选择，不做替换。
-  if (!wanted.includes('/')) {
-    const compat = catalog.models.find((item) => item.provider === 'opencode2dsh' && item.id === entry.id)
-    if (compat !== undefined && entry.provider !== 'opencode2dsh') entry = compat
+  // 用户有两条池：opencode2dsh（免费匿名通道）与 opencode-go（付费订阅）。
+  // 不做「同 id 自动改池」，避免把付费订阅的请求悄悄挪到免费池；
+  // 只有在调用方没写 provider/model、且面板已选提供方时，才按面板选择走。
+  if (!settings.forceModel && !wanted.includes('/') && settings.dshProvider !== '' && entry !== null && entry.provider !== settings.dshProvider) {
+    const preferred = catalog.models.find((item) => item.provider === settings.dshProvider && item.id === entry.id)
+    if (preferred !== undefined) entry = preferred
   }
 
   const request = toDshRequest(body)
@@ -891,7 +905,7 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
     }
     pushRecent({ at: Date.now(), path, status, ms, token: token.label, outcome: `DSH ${failure.code}` })
     const compatHint = /MissingSessionID|x-opencode-session/i.test(String(failure.message ?? ''))
-      ? '。这个模型所在的提供方需要 opencode2dsh 的 CLI 会话头：请在面板「上游连接 → 直接用 DSH」里改选 opencode2dsh 分组下的模型（例如 deepseek-v4.1-flash-free）'
+      ? '。模型所在的提供方要 CLI 会话头：在面板「上游连接 → 直接用 DSH」里换成 opencode2dsh 分组的模型，或勾选「模型由面板决定」（forceModel）让本面板指定走哪条池'
       : ''
     if (!headersSent) {
       return apiError(
@@ -961,7 +975,7 @@ async function handleDshModels(request, response) {
     retryable: true,
     dshReady: llmService !== null,
     reportPath: runtime.lastReportPath,
-    active: { provider: store.settings.dshProvider, model: store.settings.dshModel },
+    active: { provider: store.settings.dshProvider, model: store.settings.dshModel, force: store.settings.forceModel },
   })
 }
 
@@ -1212,6 +1226,7 @@ function statePayload(request) {
       model: settings.model,
       dshProvider: settings.dshProvider,
       dshModel: settings.dshModel,
+      forceModel: settings.forceModel,
       routePrefix: settings.routePrefix,
       timeoutMs: settings.timeoutMs,
       qps: settings.qps,
@@ -1305,6 +1320,7 @@ async function handleSettings(request, response) {
   }
   if (source.dshProvider !== undefined) next.dshProvider = String(source.dshProvider).trim().slice(0, 120)
   if (source.dshModel !== undefined) next.dshModel = String(source.dshModel).trim().slice(0, 160)
+  if (source.forceModel !== undefined) next.forceModel = source.forceModel === true
   if (source.upstreamBaseUrl !== undefined) {
     const value = String(source.upstreamBaseUrl).trim()
     if (value !== '' && !/^https?:\/\//i.test(value)) {
@@ -1533,6 +1549,7 @@ function settingsSummary() {
     model: settings.model,
     dshProvider: settings.dshProvider,
     dshModel: settings.dshModel,
+    forceModel: settings.forceModel,
     routePrefix: settings.routePrefix,
     timeoutMs: settings.timeoutMs,
     maxBodyBytes: settings.maxBodyBytes,
