@@ -21,6 +21,7 @@ window.__ModuleLoader__.load({
       dshNotReady: 'DSH 模型服务还没就绪，保存后重试一次',
       dshNoModel: 'DSH 没有可用模型（先在 设置 → 模型 里配置）',
       forceModelHint: '模型由面板决定：调用方写什么模型名都当占位符，一律用上面选的提供方与模型（适合只发固定模型名的第三方工具）',
+      opencodeSessionHint: '上游是 OpenCode Go 时勾选：按会话派生并发送 x-opencode-session（官方要求客户端带稳定会话 ID，缺了会回 MissingSessionID）；模型要填 Go 计划里的 id，例如 longcat-2.5',
       refreshDsh: '刷新 DSH 模型',
       upstream: '上游地址',
       upstreamHint: 'OpenAI 兼容服务的根地址，例如 https://api.deepseek.com',
@@ -124,6 +125,7 @@ window.__ModuleLoader__.load({
       dshNotReady: 'DSH model service is not ready yet; save and retry',
       dshNoModel: 'DSH exposes no models — configure one under Settings → Models',
       forceModelHint: 'Model is chosen here: whatever model name the caller sends is a placeholder, the provider/model above is always used (handy for third-party tools with a fixed model name)',
+      opencodeSessionHint: 'Tick when the upstream is OpenCode Go: derive and send x-opencode-session per conversation (Go requires a stable session ID and answers MissingSessionID without it). Use a Go plan model id, e.g. longcat-2.5.',
       refreshDsh: 'Refresh DSH models',
       upstream: 'Base URL',
       upstreamHint: 'OpenAI-compatible root, e.g. https://api.deepseek.com',
@@ -345,6 +347,7 @@ window.__ModuleLoader__.load({
         dshProvider: data.settings.dshProvider ?? '',
         dshModel: data.settings.dshModel ?? '',
         forceModel: data.settings.forceModel === true,
+        opencodeSession: data.settings.opencodeSession === true,
         routePrefix: data.settings.routePrefix ?? '/v1',
         apiKey: '',
       }
@@ -416,6 +419,7 @@ window.__ModuleLoader__.load({
           dshProvider: form.dshProvider,
           dshModel: form.dshModel,
           forceModel: form.forceModel === true,
+          opencodeSession: form.opencodeSession === true,
           routePrefix: form.routePrefix,
         }
         if (form.apiKey !== '') body.apiKey = form.apiKey
@@ -789,6 +793,12 @@ window.__ModuleLoader__.load({
                   h('button', { style: s.button, disabled: busy !== '', onClick: refreshModels }, t('refresh')),
                 ),
                 h('div', { key: 'model-hint', style: s.muted }, snapshot.models.length === 0 ? t('noModels') : t('modelHint')),
+                h(
+                  'label',
+                  { key: 'opencode-session', style: { display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 10, cursor: 'pointer' } },
+                  h('input', { type: 'checkbox', checked: form.opencodeSession === true, onChange: setCheck('opencodeSession') }),
+                  h('span', { style: s.muted }, t('opencodeSessionHint')),
+                ),
               ],
         ),
 

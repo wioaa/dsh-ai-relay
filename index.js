@@ -70,6 +70,7 @@ const DEFAULTS = {
   dshProvider: '',
   dshModel: '',
   forceModel: false,
+  opencodeSession: false,
   routePrefix: '/v1',
   timeoutMs: 180000,
   maxBodyBytes: 8 * 1024 * 1024,
@@ -279,6 +280,7 @@ function normalizeSettings(raw) {
     dshProvider: String(merged.dshProvider ?? '').trim(),
     dshModel: String(merged.dshModel ?? '').trim(),
     forceModel: merged.forceModel === true,
+    opencodeSession: merged.opencodeSession === true,
     routePrefix: normalizePrefix(merged.routePrefix),
     timeoutMs: number(merged.timeoutMs, DEFAULTS.timeoutMs, 1000),
     maxBodyBytes: number(merged.maxBodyBytes, DEFAULTS.maxBodyBytes, 1024),
@@ -544,6 +546,30 @@ function upstreamUrl(base, path) {
   const wantsV1 = path.startsWith('/v1/')
   if (/\/v1$/i.test(trimmed)) return trimmed + (wantsV1 ? path.slice(3) : path)
   return trimmed + path
+}
+
+const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+
+/**
+ * OpenCode Go 的 chat 端点要求 `x-opencode-session`（官方文档「Where can I use it」：客户端应带稳定会话 ID），
+ * 缺了会回 400 MissingSessionID。这里按会话首个 user 消息派生稳定 ID，格式 `ses_<12hex><14base62>`。
+ */
+function opencodeSessionId(raw) {
+  let seed = ''
+  try {
+    const parsed = JSON.parse(raw.toString('utf8'))
+    const messages = Array.isArray(parsed?.messages) ? parsed.messages : []
+    const first = messages.find((item) => item?.role === 'user')
+    seed = first === undefined ? '' : JSON.stringify([first.role, first.content])
+  } catch {
+    seed = ''
+  }
+  if (seed === '') seed = 'dsh-ai-relay'
+  const digest = createHash('sha256').update(seed).digest()
+  const hex = digest.toString('hex').slice(0, 12)
+  let tail = ''
+  for (let index = 0; index < 14; index += 1) tail += BASE62[digest[index + 6] % 62]
+  return `ses_${hex}${tail}`
 }
 
 async function fetchUpstreamModels(timeoutMs = 8000) {
@@ -1063,16 +1089,19 @@ async function handleForward(request, response, path) {
     timer = setTimeout(() => controller.abort(new Error('upstream idle timeout')), settings.timeoutMs)
   }
 
+  const upstreamHeaders = {
+    authorization: `Bearer ${apiKey}`,
+    'content-type': request.headers['content-type'] ?? 'application/json',
+    accept: request.headers.accept ?? 'application/json',
+    'user-agent': 'dsh-ai-relay/0.2',
+  }
+  if (settings.opencodeSession) upstreamHeaders['x-opencode-session'] = opencodeSessionId(raw)
+
   let upstreamResponse
   try {
     upstreamResponse = await fetch(upstreamUrl(settings.upstreamBaseUrl, path), {
       method: 'POST',
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        'content-type': request.headers['content-type'] ?? 'application/json',
-        accept: request.headers.accept ?? 'application/json',
-        'user-agent': 'dsh-ai-relay/0.2',
-      },
+      headers: upstreamHeaders,
       body,
       signal: controller.signal,
     })
@@ -1227,6 +1256,7 @@ function statePayload(request) {
       dshProvider: settings.dshProvider,
       dshModel: settings.dshModel,
       forceModel: settings.forceModel,
+      opencodeSession: settings.opencodeSession,
       routePrefix: settings.routePrefix,
       timeoutMs: settings.timeoutMs,
       qps: settings.qps,
@@ -1321,6 +1351,7 @@ async function handleSettings(request, response) {
   if (source.dshProvider !== undefined) next.dshProvider = String(source.dshProvider).trim().slice(0, 120)
   if (source.dshModel !== undefined) next.dshModel = String(source.dshModel).trim().slice(0, 160)
   if (source.forceModel !== undefined) next.forceModel = source.forceModel === true
+  if (source.opencodeSession !== undefined) next.opencodeSession = source.opencodeSession === true
   if (source.upstreamBaseUrl !== undefined) {
     const value = String(source.upstreamBaseUrl).trim()
     if (value !== '' && !/^https?:\/\//i.test(value)) {
@@ -1550,6 +1581,7 @@ function settingsSummary() {
     dshProvider: settings.dshProvider,
     dshModel: settings.dshModel,
     forceModel: settings.forceModel,
+    opencodeSession: settings.opencodeSession,
     routePrefix: settings.routePrefix,
     timeoutMs: settings.timeoutMs,
     maxBodyBytes: settings.maxBodyBytes,

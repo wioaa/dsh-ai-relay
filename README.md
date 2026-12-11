@@ -17,7 +17,8 @@
 
 DSH 模式只做一件事：把调用方的 OpenAI 请求翻译成 DSH 的
 `ctx.llm.stream({ provider, model, messages })`，由 DSH 分发给对应提供方的适配器。
-**中继自己从不构造上游 HTTP 请求、也不携带任何伪造的 User-Agent / 会话头**——
+**中继不伪造 CLI 身份、也不冒充其它客户端**；唯一的例外是「自定义转发」里可选勾选的
+OpenCode Go 会话头（按官方对第三方客户端的要求派生，见下）——
 像 [opencode2dsh](https://github.com/FishBottle7/opencode2dsh) 这种「与 CLI 同形」的协议，
 完全由该插件注册的适配器实现，中继只是它的一个普通调用方（provider 名 `opencode2dsh`）。
 所以：
@@ -33,8 +34,16 @@ DSH 里可以有不止一条池：`opencode2dsh`（免费匿名通道）与你�
 - 同名模型同时出现在两条池里时，按面板「上游连接 → 直接用 DSH」里选定的提供方走；
 - 想完全由面板决定走哪条池（第三方工具只发一个固定模型名时最省事），勾选
   「模型由面板决定」：调用方的模型名只当占位符、原样回显，实际一律用面板选的提供方与模型；
-- `opencode-go` 通道缺 CLI 会话头时上游会回 `MissingSessionID`——那是该通道的协议限制，
-  不是中继能补的；改走 `opencode2dsh` 分组下的同名模型，或换一个它清单里有的模型。
+- `opencode-go` 通道缺 CLI 会话头时上游会回 `MissingSessionID`——那是该通道的协议限制。
+  想用自己的 Go 订阅，走「自定义转发」：地址填 `https://opencode.ai/inference/go/v1`、
+  模型填 Go 计划里的 id（如 `longcat-2.5`）、填 Go 的 API Key，并勾选「OpenCode Go 会话头」。
+  中继会按「同一对话的第一条用户消息」派生一个稳定的 `x-opencode-session` 发出去——
+  这是 [OpenCode 文档](https://opencode.ai/docs/console/go/#where-can-i-use-it) 对第三方客户端的要求
+  （缺了该头，Go 的推理端点会直接回 400 `MissingSessionID`，实测如此），不是伪造 CLI 身份：
+  中继不发 CLI 的 User-Agent，也不冒充其它客户端。
+
+- 另注意 Go 的免费/受限模型 id 与 Zen 不同：`longcat-2.5-preview-free` 不在 Go 计划内，
+  应填 `longcat-2.5`；完整清单可用 `GET https://opencode.ai/inference/go/v1/models` 查。
 
 ## 端点
 
