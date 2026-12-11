@@ -11,6 +11,16 @@ window.__ModuleLoader__.load({
       title: '把上游 AI 服务转发给本机程序',
       subtitle: '程序拿到的只是这里签发的访问令牌；真 Key 只留在本机密钥文件里，所有调用都经 DSH 转出。',
       connection: '上游连接',
+      mode: '上游方式',
+      modeDsh: '直接用 DSH（推荐）',
+      modeCustom: '自定义转发器',
+      dshHint: '走 DSH 自己配置好的模型服务，不填地址也不碰 Key；下面选的模型就是调用方实际用的模型。',
+      dshProvider: 'DSH 提供方',
+      dshModel: 'DSH 模型',
+      dshAuto: '自动（第一个可用模型）',
+      dshNotReady: 'DSH 模型服务还没就绪，保存后重试一次',
+      dshNoModel: 'DSH 没有可用模型（先在 设置 → 模型 里配置）',
+      refreshDsh: '刷新 DSH 模型',
       upstream: '上游地址',
       upstreamHint: 'OpenAI 兼容服务的根地址，例如 https://api.deepseek.com',
       apiKey: '上游 API Key',
@@ -80,6 +90,16 @@ window.__ModuleLoader__.load({
       title: 'Relay an upstream AI service to local tools',
       subtitle: 'Your tool only gets an access token issued here; the real key stays in a local key file.',
       connection: 'Upstream',
+      mode: 'Upstream mode',
+      modeDsh: 'Use DSH directly (recommended)',
+      modeCustom: 'Custom relay endpoint',
+      dshHint: 'Streams through the models DSH already configured — no base URL, no key. The model picked below is what callers actually use.',
+      dshProvider: 'DSH provider',
+      dshModel: 'DSH model',
+      dshAuto: 'Auto (first available model)',
+      dshNotReady: 'DSH model service is not ready yet; save and retry',
+      dshNoModel: 'DSH exposes no models — configure one under Settings → Models',
+      refreshDsh: 'Refresh DSH models',
       upstream: 'Base URL',
       upstreamHint: 'OpenAI-compatible root, e.g. https://api.deepseek.com',
       apiKey: 'Upstream API key',
@@ -231,8 +251,11 @@ window.__ModuleLoader__.load({
 
     function formOf(data) {
       const form = {
+        upstreamMode: data.settings.upstreamMode ?? 'custom',
         upstreamBaseUrl: data.settings.upstreamBaseUrl ?? '',
         model: data.settings.model ?? '',
+        dshProvider: data.settings.dshProvider ?? '',
+        dshModel: data.settings.dshModel ?? '',
         routePrefix: data.settings.routePrefix ?? '/v1',
         apiKey: '',
       }
@@ -288,7 +311,14 @@ window.__ModuleLoader__.load({
       }
 
       const payload = () => {
-        const body = { upstreamBaseUrl: form.upstreamBaseUrl, model: form.model, routePrefix: form.routePrefix }
+        const body = {
+          upstreamMode: form.upstreamMode,
+          upstreamBaseUrl: form.upstreamBaseUrl,
+          model: form.model,
+          dshProvider: form.dshProvider,
+          dshModel: form.dshModel,
+          routePrefix: form.routePrefix,
+        }
         if (form.apiKey !== '') body.apiKey = form.apiKey
         for (const field of NUMERIC_FIELDS) body[field] = Number(form[field]) || 0
         return body
@@ -306,6 +336,7 @@ window.__ModuleLoader__.load({
           undefined,
         )
       const refreshModels = () => run('models', () => call('/models?refresh=1'), t('ready'))
+      const refreshDsh = () => run('dshmodels', () => call('/dsh-models?refresh=1'), t('ready'))
       const createToken = () =>
         run(
           'token',
@@ -342,17 +373,44 @@ window.__ModuleLoader__.load({
           h('input', { style: s.input, type: 'number', min: '0', value: form[field], onChange: set(field) }),
         )
 
+      const savedMode = snapshot.settings.upstreamMode === 'dsh' ? 'dsh' : 'custom'
+      const dshReady = snapshot.dsh?.ready === true && (snapshot.dsh?.models?.length ?? 0) > 0
+      const upstreamReady = savedMode === 'dsh' ? dshReady : snapshot.hasKey
       const statusBadge = h(
         'span',
         { style: { fontSize: '12px' } },
-        snapshot.hasKey
-          ? h('span', { style: { color: 'var(--dsh-success, #16a34a)' } }, `● ${t('ready')}`)
-          : h('span', { style: { color: 'var(--dsh-warning, #d97706)' } }, `● ${t('needKey')}`),
+        upstreamReady
+          ? h(
+              'span',
+              { style: { color: 'var(--dsh-success, #16a34a)' } },
+              `● ${t('ready')}（${savedMode === 'dsh' ? t('modeDsh') : t('modeCustom')}）`,
+            )
+          : h(
+              'span',
+              { style: { color: 'var(--dsh-warning, #d97706)' } },
+              `● ${savedMode === 'dsh' ? (snapshot.dsh?.ready === true ? t('dshNoModel') : t('dshNotReady')) : t('needKey')}`,
+            ),
         h('span', { style: { ...s.muted, marginLeft: '10px' } }, `${t('inflight')}: ${snapshot.inflight}`),
         snapshot.breaker.open
           ? h('span', { style: { color: 'var(--dsh-danger, #dc2626)', marginLeft: '10px' } }, `● ${t('breakerOpen')}`)
           : h('span', { style: { ...s.muted, marginLeft: '10px' } }, t('breakerClosed')),
       )
+
+      const modeButton = (value, label) =>
+        h(
+          'button',
+          {
+            key: value,
+            style: form.upstreamMode === value ? s.primary : s.button,
+            disabled: busy !== '',
+            onClick: () => setForm({ ...form, upstreamMode: value }),
+          },
+          label,
+        )
+
+      const dshModels = snapshot.dsh?.models ?? []
+      const dshProviders = snapshot.dsh?.providers ?? []
+      const dshModelsOfProvider = dshModels.filter((item) => form.dshProvider === '' || item.provider === form.dshProvider)
 
       return h(
         'div',
@@ -378,71 +436,142 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: s.row },
-            h(
-              'div',
-              { style: { flex: '1 1 260px' } },
-              h('label', { style: s.label }, t('upstream')),
-              h('input', { style: s.input, value: form.upstreamBaseUrl, onChange: set('upstreamBaseUrl'), placeholder: 'https://api.deepseek.com' }),
-            ),
+            h('div', { style: { flex: '1 1 100%', fontSize: '12px', opacity: 0.75, marginBottom: '4px' } }, t('mode')),
+            modeButton('dsh', t('modeDsh')),
+            modeButton('custom', t('modeCustom')),
           ),
-          h('div', { style: { ...s.muted, marginTop: '-6px', marginBottom: '10px' } }, t('upstreamHint')),
-          h(
-            'div',
-            { style: s.row },
-            h(
-              'div',
-              { style: { flex: '0 1 200px' } },
-              h('label', { style: s.label }, t('routePrefix')),
-              h('input', { style: s.input, value: form.routePrefix, onChange: set('routePrefix'), placeholder: '/v1' }),
-            ),
-            h(
-              'div',
-              { style: { ...s.muted, flex: '1 1 240px', paddingBottom: '6px' } },
-              `${t('routePrefixHint')} ${window.location.origin}${form.routePrefix}/chat/completions`,
-            ),
-          ),
-          h(
-            'div',
-            { style: s.row },
-            h(
-              'div',
-              { style: { flex: '1 1 260px' } },
-              h('label', { style: s.label }, t('apiKey')),
-              h('input', {
-                style: s.input,
-                type: 'password',
-                value: form.apiKey,
-                onChange: set('apiKey'),
-                placeholder: snapshot.hasKey ? t('apiKeySaved') : t('apiKeyEmpty'),
-                autoComplete: 'off',
-              }),
-            ),
-            h('button', { style: s.primary, disabled: busy !== '', onClick: save }, busy === 'save' ? t('saving') : t('save')),
-            h('button', { style: s.button, disabled: busy !== '', onClick: test }, busy === 'test' ? t('testing') : t('test')),
-          ),
-          h('div', { style: { ...s.muted, ...s.mono, marginTop: '4px' } }, `${t('keyFile')}: ${snapshot.settings.keyFile}`),
+          form.upstreamMode === 'dsh'
+            ? h(
+                'div',
+                null,
+                h('div', { style: { ...s.muted, marginBottom: '10px' } }, t('dshHint')),
+                h(
+                  'div',
+                  { style: s.row },
+                  h(
+                    'div',
+                    { style: { flex: '1 1 180px' } },
+                    h('label', { style: s.label }, t('dshProvider')),
+                    h(
+                      'select',
+                      { style: s.input, value: form.dshProvider, onChange: set('dshProvider') },
+                      h('option', { value: '' }, t('dshAuto')),
+                      dshProviders.map((item) => h('option', { key: item.id, value: item.id }, `${item.name}（${item.id}）`)),
+                    ),
+                  ),
+                  h(
+                    'div',
+                    { style: { flex: '1 1 220px' } },
+                    h('label', { style: s.label }, t('dshModel')),
+                    h(
+                      'select',
+                      { style: s.input, value: form.dshModel, onChange: set('dshModel') },
+                      h('option', { value: '' }, t('dshAuto')),
+                      dshModelsOfProvider.map((item) => h('option', { key: `${item.provider}/${item.id}`, value: item.id }, item.name ?? item.id)),
+                    ),
+                  ),
+                  h('button', { style: s.button, disabled: busy !== '', onClick: refreshDsh }, t('refreshDsh')),
+                ),
+                h(
+                  'div',
+                  { style: s.row },
+                  h('button', { style: s.primary, disabled: busy !== '', onClick: save }, busy === 'save' ? t('saving') : t('save')),
+                  h('button', { style: s.button, disabled: busy !== '', onClick: test }, busy === 'test' ? t('testing') : t('test')),
+                ),
+                snapshot.dsh?.error ? h('div', { style: { ...s.muted, color: 'var(--dsh-danger, #dc2626)' } }, snapshot.dsh.error) : null,
+              )
+            : h(
+                'div',
+                null,
+                h(
+                  'div',
+                  { style: s.row },
+                  h(
+                    'div',
+                    { style: { flex: '1 1 260px' } },
+                    h('label', { style: s.label }, t('upstream')),
+                    h('input', { style: s.input, value: form.upstreamBaseUrl, onChange: set('upstreamBaseUrl'), placeholder: 'https://api.deepseek.com' }),
+                  ),
+                ),
+                h('div', { style: { ...s.muted, marginTop: '-6px', marginBottom: '10px' } }, t('upstreamHint')),
+                h(
+                  'div',
+                  { style: s.row },
+                  h(
+                    'div',
+                    { style: { flex: '0 1 200px' } },
+                    h('label', { style: s.label }, t('routePrefix')),
+                    h('input', { style: s.input, value: form.routePrefix, onChange: set('routePrefix'), placeholder: '/v1' }),
+                  ),
+                  h(
+                    'div',
+                    { style: { ...s.muted, flex: '1 1 240px', paddingBottom: '6px' } },
+                    `${t('routePrefixHint')} ${window.location.origin}${form.routePrefix}/chat/completions`,
+                  ),
+                ),
+                h(
+                  'div',
+                  { style: s.row },
+                  h(
+                    'div',
+                    { style: { flex: '1 1 260px' } },
+                    h('label', { style: s.label }, t('apiKey')),
+                    h('input', {
+                      style: s.input,
+                      type: 'password',
+                      value: form.apiKey,
+                      onChange: set('apiKey'),
+                      placeholder: snapshot.hasKey ? t('apiKeySaved') : t('apiKeyEmpty'),
+                      autoComplete: 'off',
+                    }),
+                  ),
+                  h('button', { style: s.primary, disabled: busy !== '', onClick: save }, busy === 'save' ? t('saving') : t('save')),
+                  h('button', { style: s.button, disabled: busy !== '', onClick: test }, busy === 'test' ? t('testing') : t('test')),
+                ),
+                h('div', { style: { ...s.muted, ...s.mono, marginTop: '4px' } }, `${t('keyFile')}: ${snapshot.settings.keyFile}`),
+              ),
         ),
 
         h(
           'section',
           { style: s.card },
           h('h3', { style: s.h3 }, t('model')),
-          h(
-            'div',
-            { style: s.row },
-            h(
-              'div',
-              { style: { flex: '1 1 240px' } },
-              h(
-                'select',
-                { style: s.input, value: form.model, onChange: set('model') },
-                h('option', { value: '' }, t('modelAuto')),
-                modelOptions.map((id) => h('option', { key: id, value: id }, id)),
-              ),
-            ),
-            h('button', { style: s.button, disabled: busy !== '', onClick: refreshModels }, t('refresh')),
-          ),
-          h('div', { style: s.muted }, snapshot.models.length === 0 ? t('noModels') : t('modelHint')),
+          form.upstreamMode === 'dsh'
+            ? [
+                h(
+                  'div',
+                  { key: 'dsh-model-row', style: s.row },
+                  h(
+                    'div',
+                    { style: { flex: '1 1 240px' } },
+                    h('label', { style: s.label }, t('dshModel')),
+                    h(
+                      'select',
+                      { style: s.input, value: form.dshModel, onChange: set('dshModel') },
+                      h('option', { value: '' }, t('dshAuto')),
+                      dshModelsOfProvider.map((item) => h('option', { key: `${item.provider}/${item.id}`, value: item.id }, item.name ?? item.id)),
+                    ),
+                  ),
+                  h('button', { style: s.button, disabled: busy !== '', onClick: refreshDsh }, t('refreshDsh')),
+                ),
+                h('div', { key: 'dsh-model-hint', style: s.muted }, dshModels.length === 0 ? t('dshNoModel') : t('dshHint')),
+              ]
+            : [
+                h(
+                  'div',
+                  { key: 'model-row', style: s.row },
+                  h(
+                    'div',
+                    { style: { flex: '1 1 240px' } },
+                    h('select', { style: s.input, value: form.model, onChange: set('model') }, [
+                      h('option', { key: '__auto', value: '' }, t('modelAuto')),
+                      ...modelOptions.map((id) => h('option', { key: id, value: id }, id)),
+                    ]),
+                  ),
+                  h('button', { style: s.button, disabled: busy !== '', onClick: refreshModels }, t('refresh')),
+                ),
+                h('div', { key: 'model-hint', style: s.muted }, snapshot.models.length === 0 ? t('noModels') : t('modelHint')),
+              ],
         ),
 
         h(

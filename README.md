@@ -1,7 +1,14 @@
 # dsh-ai-relay
 
-把上游 AI 服务的 OpenAI 兼容接口转发到本机 running 的 DSH。第三方工具只配置
-`http://127.0.0.1:4749` 和本地令牌，真 Key 留在本机 DSH。
+把 AI 服务的 OpenAI 兼容接口转发到本机 running 的 DSH。第三方工具只配置
+`http://127.0.0.1:4749` 和本地令牌。
+
+上游有两种方式（设置页「上游连接」里两个按钮切换）：
+
+- **直接用 DSH**：走 DSH 自己配置好的模型服务（`ctx.llm`），不用填地址、不用碰 Key；
+  面板里直接列出 DSH 的提供方和模型，选哪个调用方就用哪个。
+- **自定义转发器**：填一个 OpenAI 兼容的根地址与 Key，真 Key 只留在本机 DSH
+  （环境变量或密钥文件），绝不交给第三方程序。
 
 ## 端点
 
@@ -10,8 +17,9 @@
 | POST | `/v1/chat/completions` | 对话补全，支持 `stream: true` 的 SSE 透传 |
 | POST | `/v1/completions` | 旧版补全 |
 | POST | `/v1/embeddings` | 向量 |
-| GET | `/v1/models` | 返回配置的模型 id |
-| GET | `/dsh-ai-relay/health` | 诊断：上游地址、模型、是否已配置 Key、是否要求令牌 |
+| GET | `/v1/models` | DSH 模式列出 DSH 模型，自定义模式列出上游模型 |
+| GET | `/dsh-ai-relay/health` | 诊断：上游方式、地址/模型、是否已配置 Key、是否要求令牌 |
+| GET | `/dsh-ai-relay/dsh-models` | DSH 模式下列出可用的 DSH 提供方与模型（`?refresh=1` 跳过缓存） |
 
 所有请求必须带 `Authorization: Bearer <clientToken>`（`clientToken` 留空则关闭校验，
 不建议）。只接受回环地址来源。
@@ -28,6 +36,8 @@
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
+| `upstreamMode` | `custom` | `dsh` = 直接用 DSH 的模型服务；`custom` = 用下面的地址与 Key |
+| `dshProvider` / `dshModel` | 空 | DSH 模式下选中的提供方与模型；留空 = 自动取第一个可用模型 |
 | `upstreamBaseUrl` | `https://api.deepseek.com` | 上游 OpenAI 兼容根地址；以 `/v1` 结尾也不会重复拼接 |
 | `routePrefix` | `/v1` | **本插件对外暴露的兼容根路径**，可改成 `/relay/v1` 或留空挂到根；不允许占用 `/dsh-ai-relay` |
 | `model` | 空 | 调用方未传 `model` 时补上的默认模型 |
@@ -69,5 +79,7 @@ curl.exe http://127.0.0.1:4749/v1/chat/completions `
 - 端点跟着 DSH 进程走：DSH 未运行时翻译工具会连接失败。
 - 只有回环地址：局域网其他机器访问不到。
 - 只覆盖上面的 OpenAI 兼容路径；厂商私有签名接口（如某些翻译 SDK）不适用。
+- DSH 模式受 DSH 自己的模型配置约束：DSH 里没配提供方/模型时报 503；
+  且只转发文本——工具调用与图片会被压成文本标记，不会透传。
 - 本机其他进程仍能读到令牌和密钥文件——这层解决的是“不把真 Key 交给第三方程序”，
   不是“本机不可信”。

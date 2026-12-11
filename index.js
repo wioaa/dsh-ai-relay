@@ -44,9 +44,14 @@ const LOOPBACK_ADDRESSES = new Set([
   '0:0:0:0:0:0:0:1',
 ])
 
+const DSH_MODELS_PATH = `${API}/dsh-models`
+
 const DEFAULTS = {
+  upstreamMode: 'custom',
   upstreamBaseUrl: 'https://api.deepseek.com',
   model: '',
+  dshProvider: '',
+  dshModel: '',
   routePrefix: '/v1',
   timeoutMs: 180000,
   maxBodyBytes: 8 * 1024 * 1024,
@@ -203,6 +208,12 @@ let saveTimer = null
 /** 兼容路由重挂载钩子（改根路径时用），apply 时注入。 */
 let remountForward = null
 
+/** DSH 自身的模型服务（ctx.llm）；「直接调用 DSH 端点」模式用它，不碰任何 Key。 */
+let llmService = null
+
+/** DSH 模型目录缓存（provider/model 列表只在面板与 /v1/models 里用）。 */
+const dshCatalog = { at: 0, providers: [], models: [], error: null }
+
 /** 把用户填的兼容根路径规范化：空表示挂在根（/chat/completions），否则形如 /v1、/relay/v1。 */
 function normalizePrefix(value) {
   let prefix = String(value ?? '').trim()
@@ -222,8 +233,11 @@ function normalizeSettings(raw) {
     return Number.isFinite(parsed) && parsed >= min ? parsed : fallback
   }
   return {
+    upstreamMode: merged.upstreamMode === 'dsh' ? 'dsh' : 'custom',
     upstreamBaseUrl: String(merged.upstreamBaseUrl ?? '').trim(),
     model: String(merged.model ?? '').trim(),
+    dshProvider: String(merged.dshProvider ?? '').trim(),
+    dshModel: String(merged.dshModel ?? '').trim(),
     routePrefix: normalizePrefix(merged.routePrefix),
     timeoutMs: number(merged.timeoutMs, DEFAULTS.timeoutMs, 1000),
     maxBodyBytes: number(merged.maxBodyBytes, DEFAULTS.maxBodyBytes, 1024),
@@ -537,11 +551,318 @@ async function handleModelsRequest(request, response) {
   if (!auth.ok) return apiError(response, auth.status, `dsh-ai-relay: ${auth.message}`, 'invalid_api_key')
   const blocked = enforceQuota(auth.token) ?? enforceQps(auth.token)
   if (blocked !== null) return apiError(response, 429, `dsh-ai-relay: ${blocked}`, 'quota_exceeded')
+  if (store.settings.upstreamMode === 'dsh') {
+    const catalog = await currentDshCatalog(false)
+    const ids = catalog.models.map((item) => item.id)
+    sendJson(response, 200, {
+      object: 'list',
+      data: ids.map((id) => ({ id, object: 'model', created: 0, owned_by: 'dsh' })),
+    })
+    return
+  }
   const ids = await cachedModelIds(false)
   const list = ids.length > 0 ? ids : [store.settings.model !== '' ? store.settings.model : 'default']
   sendJson(response, 200, {
     object: 'list',
     data: list.map((id) => ({ id, object: 'model', created: 0, owned_by: 'dsh-ai-relay' })),
+  })
+}
+
+// ---------------------------------------------------------------------------
+// DSH 内置上游（ctx.llm，不碰 Key）
+// ---------------------------------------------------------------------------
+
+async function refreshDshCatalog() {
+  if (llmService === null) {
+    return { providers: [], models: [], error: 'DSH 模型服务尚未就绪（DSH 还在启动）' }
+  }
+  let providers
+  try {
+    providers = llmService.listProviders()
+  } catch (error) {
+    return { providers: [], models: [], error: String(error?.message ?? error) }
+  }
+  const models = []
+  const failures = []
+  for (const provider of providers) {
+    try {
+      const list = await llmService.listModels(provider.id)
+      for (const model of list) {
+        models.push({ provider: provider.id, providerName: provider.name, id: model.id, name: model.name })
+      }
+    } catch (error) {
+      failures.push(`${provider.id}: ${error?.message ?? String(error)}`)
+    }
+  }
+  return {
+    providers: providers.map((provider) => ({ id: provider.id, name: provider.name })),
+    models,
+    error: failures.length > 0 ? failures.join('; ') : null,
+  }
+}
+
+async function currentDshCatalog(refresh) {
+  if (!refresh && Date.now() - dshCatalog.at < 30_000 && dshCatalog.models.length > 0) return dshCatalog
+  Object.assign(dshCatalog, await refreshDshCatalog(), { at: Date.now() })
+  return dshCatalog
+}
+
+function textOfContent(content) {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (part === null || typeof part !== 'object') return ''
+        if (typeof part.text === 'string') return part.text
+        if (part.type === 'image_url') return '[image omitted by dsh-ai-relay]'
+        return ''
+      })
+      .join('')
+  }
+  if (content === null || content === undefined) return ''
+  return String(content)
+}
+
+/** OpenAI 的 messages → DSH 的 {system, messages}；只保留文本，工具调用压成可读文本。 */
+function toDshRequest(body) {
+  const systemParts = []
+  const messages = []
+  const source = Array.isArray(body?.messages) ? body.messages : []
+  for (const message of source) {
+    const role = message?.role
+    const text = textOfContent(message?.content)
+    if (role === 'system' || role === 'developer') {
+      if (text !== '') systemParts.push(text)
+      continue
+    }
+    if (role === 'assistant') {
+      const calls = Array.isArray(message?.tool_calls) ? message.tool_calls : []
+      const extra = calls
+        .map((call) => `[tool_call ${call?.function?.name ?? ''}(${call?.function?.arguments ?? ''})]`)
+        .join('')
+      const joined = `${text}${extra}`
+      if (joined !== '') messages.push({ role: 'assistant', content: [{ type: 'text', text: joined }] })
+      continue
+    }
+    const prefix = role === 'tool' || role === 'function' ? '[tool result] ' : ''
+    if (text !== '' || prefix !== '') {
+      messages.push({ role: 'user', content: [{ type: 'text', text: `${prefix}${text}` }] })
+    }
+  }
+  return { system: systemParts.length > 0 ? systemParts.join('\n\n') : undefined, messages }
+}
+
+function openAiFinishReason(reason) {
+  const kind = reason?.kind
+  if (kind === 'max-tokens') return 'length'
+  if (kind === 'tool-calls') return 'tool_calls'
+  return 'stop'
+}
+
+function tokenUsagePayload(usage) {
+  if (usage === null || usage === undefined) return null
+  const prompt =
+    (Number(usage.inputTokens) || 0) + (Number(usage.cacheReadTokens) || 0) + (Number(usage.cacheWriteTokens) || 0)
+  const completion = Number(usage.outputTokens) || 0
+  const total = Number(usage.totalTokens) || prompt + completion
+  return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: total }
+}
+
+function writeSse(response, payload) {
+  if (response.writableEnded) return
+  response.write(`data: ${JSON.stringify(payload)}\n\n`)
+}
+
+async function forwardViaDsh({ response, path, raw, token, startedAt }) {
+  const settings = store.settings
+  const wantStream = isStreamRequest(raw)
+
+  let body = {}
+  if (raw.length > 0) {
+    try {
+      body = JSON.parse(raw.toString('utf8'))
+    } catch {
+      return apiError(response, 400, 'dsh-ai-relay: 请求体不是合法 JSON')
+    }
+  }
+
+  if (llmService === null) {
+    pushRecent({ at: Date.now(), path, status: 503, ms: 0, token: token.label, outcome: 'DSH 模型服务未就绪' })
+    return apiError(response, 503, 'dsh-ai-relay: DSH 模型服务尚未就绪，稍后重试', 'llm_unavailable')
+  }
+  const catalog = await currentDshCatalog(false)
+  if (catalog.models.length === 0) {
+    pushRecent({ at: Date.now(), path, status: 503, ms: 0, token: token.label, outcome: 'DSH 无可用模型' })
+    return apiError(
+      response,
+      503,
+      `dsh-ai-relay: DSH 没有可用模型${catalog.error === null ? '' : `（${catalog.error}）`}`,
+      'no_model',
+    )
+  }
+
+  const wanted = typeof body.model === 'string' ? body.model.trim() : ''
+  let entry = null
+  if (wanted !== '') {
+    entry =
+      catalog.models.find((item) => item.id === wanted) ??
+      catalog.models.find((item) => `${item.provider}/${item.id}` === wanted) ??
+      null
+  }
+  if (entry === null && settings.dshProvider !== '' && settings.dshModel !== '') {
+    entry = catalog.models.find((item) => item.provider === settings.dshProvider && item.id === settings.dshModel) ?? null
+  }
+  if (entry === null && settings.dshProvider !== '') {
+    entry = catalog.models.find((item) => item.provider === settings.dshProvider) ?? null
+  }
+  if (entry === null) entry = catalog.models[0]
+
+  const request = toDshRequest(body)
+  if (request.messages.length === 0) {
+    return apiError(response, 400, 'dsh-ai-relay: messages 不能为空', 'invalid_request')
+  }
+
+  const options = {
+    provider: entry.provider,
+    model: entry.id,
+    messages: request.messages,
+  }
+  if (request.system !== undefined) options.system = request.system
+  if (typeof body.temperature === 'number') options.temperature = body.temperature
+  if (typeof body.max_tokens === 'number') options.maxTokens = body.max_tokens
+  if (typeof body.stop === 'string') options.stop = [body.stop]
+  else if (Array.isArray(body.stop) && body.stop.length > 0) options.stop = body.stop.map(String)
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new Error('dsh upstream timeout')), settings.timeoutMs)
+  options.signal = controller.signal
+
+  const id = `chatcmpl-${randomBytes(8).toString('hex')}`
+  const created = Math.floor(Date.now() / 1000)
+  const modelName = wanted !== '' ? wanted : entry.id
+  let text = ''
+  let usagePayload = null
+  let finish = null
+  let failure = null
+  let headersSent = false
+
+  try {
+    const stream = llmService.stream(options)
+    if (wantStream) {
+      response.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      })
+      headersSent = true
+      writeSse(response, {
+        id,
+        object: 'chat.completion.chunk',
+        created,
+        model: modelName,
+        choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }],
+      })
+    }
+    for await (const chunk of stream) {
+      if (chunk.type === 'text-delta') {
+        text += chunk.text
+        if (wantStream) {
+          writeSse(response, {
+            id,
+            object: 'chat.completion.chunk',
+            created,
+            model: modelName,
+            choices: [{ index: 0, delta: { content: chunk.text }, finish_reason: null }],
+          })
+        }
+      } else if (chunk.type === 'usage') {
+        usagePayload = tokenUsagePayload(chunk.usage)
+      } else if (chunk.type === 'finish') {
+        finish = chunk.reason
+        if (finish?.kind === 'error' || finish?.kind === 'aborted') {
+          failure = finish.failure ?? { code: 'error', message: 'DSH 模型调用失败' }
+        }
+      }
+    }
+  } catch (error) {
+    failure = { code: 'error', message: error?.message ?? String(error) }
+  } finally {
+    clearTimeout(timer)
+  }
+
+  const usedTokens = usagePayload === null ? 0 : usagePayload.total_tokens
+  const ms = Date.now() - startedAt
+
+  if (failure !== null) {
+    noteUpstreamResult(false)
+    recordUsage(token, usedTokens)
+    const status = failure.code === 'aborted' ? 499 : 502
+    pushRecent({ at: Date.now(), path, status, ms, token: token.label, outcome: `DSH ${failure.code}` })
+    if (!headersSent) {
+      return apiError(
+        response,
+        status === 499 ? 502 : status,
+        `dsh-ai-relay: DSH 模型调用失败：${failure.code} ${failure.message}`,
+        'upstream_error',
+      )
+    }
+    writeSse(response, {
+      id,
+      object: 'chat.completion.chunk',
+      created,
+      model: modelName,
+      choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+      error: { type: 'upstream_error', code: failure.code, message: failure.message },
+    })
+    response.end('data: [DONE]\n\n')
+    return
+  }
+
+  noteUpstreamResult(true)
+  recordUsage(token, usedTokens)
+  pushRecent({
+    at: Date.now(),
+    path,
+    status: 200,
+    ms,
+    token: token.label,
+    outcome: `dsh ${wantStream ? 'stream' : 'json'} ${usedTokens} tok`,
+  })
+
+  if (wantStream) {
+    writeSse(response, {
+      id,
+      object: 'chat.completion.chunk',
+      created,
+      model: modelName,
+      choices: [{ index: 0, delta: {}, finish_reason: openAiFinishReason(finish) }],
+      ...(usagePayload === null ? {} : { usage: usagePayload }),
+    })
+    response.end('data: [DONE]\n\n')
+  } else {
+    sendJson(response, 200, {
+      id,
+      object: 'chat.completion',
+      created,
+      model: modelName,
+      choices: [
+        { index: 0, message: { role: 'assistant', content: text }, finish_reason: openAiFinishReason(finish) },
+      ],
+      usage: usagePayload ?? { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+    })
+  }
+  console.log(`[ai-relay] POST ${path} -> 200 dsh:${entry.provider}/${entry.id} ${ms}ms tokens=${usedTokens}`)
+}
+
+async function handleDshModels(request, response) {
+  const refresh = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams.get('refresh') === '1'
+  const catalog = await currentDshCatalog(refresh)
+  sendJson(response, 200, {
+    providers: catalog.providers,
+    models: catalog.models,
+    error: catalog.error,
+    active: { provider: store.settings.dshProvider, model: store.settings.dshModel },
   })
 }
 
@@ -574,6 +895,17 @@ async function handleForward(request, response, path) {
   // 先占坑再进入耗时流程，避免并发检查与自增之间的竞态。
   guard.inflight += 1
   try {
+    if (settings.upstreamMode === 'dsh') {
+      let rawBody
+      try {
+        rawBody = await readBody(request, settings.maxBodyBytes)
+      } catch (error) {
+        if (error.code === 'BODY_TOO_LARGE') return apiError(response, 413, 'dsh-ai-relay: 请求体超过上限')
+        throw error
+      }
+      return await forwardViaDsh({ response, path, raw: rawBody, token, startedAt: Date.now() })
+    }
+
     if (settings.upstreamBaseUrl === '') return apiError(response, 500, 'dsh-ai-relay: 上游地址未配置')
   const apiKey = resolveApiKey()
   if (apiKey === '') return apiError(response, 500, 'dsh-ai-relay: 上游 API Key 未配置（环境变量 DSH_RELAY_API_KEY 或密钥文件）')
@@ -720,8 +1052,11 @@ function statePayload() {
   const settings = store.settings
   return {
     settings: {
+      upstreamMode: settings.upstreamMode,
       upstreamBaseUrl: settings.upstreamBaseUrl,
       model: settings.model,
+      dshProvider: settings.dshProvider,
+      dshModel: settings.dshModel,
       routePrefix: settings.routePrefix,
       timeoutMs: settings.timeoutMs,
       qps: settings.qps,
@@ -741,6 +1076,12 @@ function statePayload() {
     },
     hasKey: hasApiKey(),
     models: store.models.ids,
+    dsh: {
+      ready: llmService !== null,
+      providers: dshCatalog.providers,
+      models: dshCatalog.models,
+      error: dshCatalog.error,
+    },
     tokens: store.tokens.map(publicToken),
     daily: store.daily,
     total: store.total,
@@ -770,6 +1111,13 @@ async function handleSettings(request, response) {
   const source = body !== null && typeof body === 'object' ? body : {}
   const next = { ...store.settings }
 
+  if (source.upstreamMode !== undefined) {
+    const mode = String(source.upstreamMode).trim()
+    if (mode !== 'dsh' && mode !== 'custom') return sendJson(response, 400, { error: '上游方式只能是 dsh 或 custom' })
+    next.upstreamMode = mode
+  }
+  if (source.dshProvider !== undefined) next.dshProvider = String(source.dshProvider).trim().slice(0, 120)
+  if (source.dshModel !== undefined) next.dshModel = String(source.dshModel).trim().slice(0, 160)
   if (source.upstreamBaseUrl !== undefined) {
     const value = String(source.upstreamBaseUrl).trim()
     if (value !== '' && !/^https?:\/\//i.test(value)) {
@@ -848,12 +1196,38 @@ async function handleSettings(request, response) {
 
 async function handleModels(request, response) {
   const refresh = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams.get('refresh') === '1'
+  if (store.settings.upstreamMode === 'dsh') {
+    const catalog = await currentDshCatalog(refresh)
+    sendJson(response, 200, {
+      models: catalog.models.map((item) => item.id),
+      error: catalog.models.length === 0 ? (catalog.error ?? 'DSH 没有可用模型') : null,
+    })
+    return
+  }
   const ids = await cachedModelIds(refresh)
   sendJson(response, 200, { models: ids, error: ids.length === 0 ? '未能从上游取到模型列表（检查上游地址与 Key）' : null })
 }
 
 async function handleTest(response) {
   const startedAt = Date.now()
+  if (store.settings.upstreamMode === 'dsh') {
+    const catalog = await currentDshCatalog(true)
+    const ids = catalog.models.map((item) => item.id)
+    sendJson(response, 200, {
+      ok: catalog.models.length > 0,
+      mode: 'dsh',
+      ready: llmService !== null,
+      latencyMs: Date.now() - startedAt,
+      models: ids,
+      providers: catalog.providers,
+      hasKey: false,
+      message:
+        catalog.models.length > 0
+          ? `DSH 就绪，共 ${catalog.providers.length} 个提供方、${ids.length} 个模型`
+          : `DSH 没有可用模型${catalog.error === null ? '' : `：${catalog.error}`}`,
+    })
+    return
+  }
   const ids = await cachedModelIds(true)
   sendJson(response, 200, {
     ok: ids.length > 0,
@@ -944,6 +1318,17 @@ function requireLocalPost(request, response) {
 export function apply(ctx, config = {}) {
   loadState(config)
 
+  ctx.inject(['llm'], (host) => {
+    llmService = host.llm
+    host.effect(() => () => {
+      llmService = null
+      dshCatalog.at = 0
+      dshCatalog.providers = []
+      dshCatalog.models = []
+    })
+    console.log('[ai-relay] 已接入 DSH 模型服务（可直接转发 DSH 自己的端点）')
+  })
+
   ctx.inject(['webServer'], (host) => {
     host.effect(() => {
       const disposers = []
@@ -989,9 +1374,12 @@ export function apply(ctx, config = {}) {
           handler(request, response) {
             if (!requireLocal(request, response)) return
             sendJson(response, 200, {
-              ok: store.settings.upstreamBaseUrl !== '',
-              upstream: store.settings.upstreamBaseUrl,
-              model: store.settings.model,
+              ok: store.settings.upstreamMode === 'dsh' ? llmService !== null : store.settings.upstreamBaseUrl !== '',
+              mode: store.settings.upstreamMode,
+              upstream: store.settings.upstreamMode === 'dsh' ? 'dsh:internal' : store.settings.upstreamBaseUrl,
+              model: store.settings.upstreamMode === 'dsh' ? store.settings.dshModel : store.settings.model,
+              dshReady: llmService !== null,
+              dshProviders: dshCatalog.providers.map((item) => item.id),
               endpoints: ENDPOINTS.map((item) => `${store.settings.routePrefix}${item.suffix}`),
               hasKey: hasApiKey(),
               tokens: store.tokens.filter((token) => token.revoked !== true).length,
@@ -1033,6 +1421,17 @@ export function apply(ctx, config = {}) {
           handler: async (request, response) => {
             if (!requireLocal(request, response)) return
             await handleModels(request, response)
+          },
+        }),
+      )
+
+      disposers.push(
+        host.webServer.register({
+          kind: 'exact',
+          path: DSH_MODELS_PATH,
+          handler: async (request, response) => {
+            if (!requireLocal(request, response)) return
+            await handleDshModels(request, response)
           },
         }),
       )
