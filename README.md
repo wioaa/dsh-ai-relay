@@ -59,7 +59,7 @@ DSH 里可能同时配置了多个提供方，中继不会在它们之间静默�
 | `dshProvider` / `dshModel` | 空 | DSH 模式下选中的提供方与模型；留空 = 自动取第一个可用模型 |
 | `forceModel` | `false` | 忽略调用方模型名，一律用面板选定的提供方与模型（原样回显调用方的模型名） |
 | `upstreamBaseUrl` | `https://api.deepseek.com` | 上游 OpenAI 兼容根地址；以 `/v1` 结尾也不会重复拼接 |
-| `opencodeSession` | `false` | 自定义模式下随请求发送稳定的 `x-opencode-session` 头（按同一对话首条用户消息派生；上游要求该头时启用） |
+| `opencodeSession` | `false` | 自定义模式下随请求发送稳定的 `x-opencode-session` 头（按同一对话首条用户消息派生；上游要求该头时启用）。DSH 模式始终把同一派生的 `sessionId` 交给 DSH，由适配器决定是否落到该头上 |
 | `routePrefix` | `/v1` | **本插件对外暴露的兼容根路径**，可改成 `/relay/v1` 或留空挂到根；不允许占用 `/dsh-ai-relay` |
 | `model` | 空 | 调用方未传 `model` 时补上的默认模型 |
 | `clientToken` | `local-relay-token` | 本地令牌，调用方放在 `Authorization: Bearer` 里 |
