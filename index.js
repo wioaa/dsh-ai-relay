@@ -1544,7 +1544,7 @@ function settingsSummary() {
 }
 
 /** 不带任何 Key / 令牌明文的自检快照（面板与 /diagnostics 用）。 */
-function diagnosticsPayload() {
+function diagnosticsPayload(request) {
   return {
     ok:
       runtime.lastError === null &&
@@ -1579,6 +1579,7 @@ function diagnosticsPayload() {
     },
     recent: guard.recent.slice(-20),
     reportDir: LOG_DIR,
+    origin: webOrigin(request),
   }
 }
 
@@ -1609,7 +1610,7 @@ function writeErrorReport(kind, error, extra = {}) {
       platform: `${process.platform} ${process.arch}`,
       message: redactText(error?.message ?? error ?? ''),
       stack: redactText(error?.stack ?? ''),
-      diagnostics: diagnosticsPayload(),
+      diagnostics: diagnosticsPayload(null),
       extra,
     }
     writeFileSync(path, `${JSON.stringify(JSON.parse(redactText(JSON.stringify(report))), null, 2)}\n`, 'utf8')
@@ -1910,7 +1911,7 @@ export function apply(ctx, config = {}) {
           path: DIAGNOSTICS_PATH,
           handler(request, response) {
             if (!requireLocal(request, response)) return
-            sendJson(response, 200, diagnosticsPayload())
+            sendJson(response, 200, diagnosticsPayload(request))
           },
         }),
       )

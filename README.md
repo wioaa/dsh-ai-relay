@@ -13,6 +13,19 @@
 
 面板顶部有「快速接入」卡片，直接显示第三方工具要填的**接口地址**（本机 DSH 的真实端口，取自 `DSH_WEB_URL` 或请求的 Host 头）与**模型名**，各带一键复制。
 
+## 与 opencode2dsh 等适配器插件的关系
+
+DSH 模式只做一件事：把调用方的 OpenAI 请求翻译成 DSH 的
+`ctx.llm.stream({ provider, model, messages })`，由 DSH 分发给对应提供方的适配器。
+**中继自己从不构造上游 HTTP 请求、也不携带任何伪造的 User-Agent / 会话头**——
+像 [opencode2dsh](https://github.com/FishBottle7/opencode2dsh) 这种「与 CLI 同形」的协议，
+完全由该插件注册的适配器实现，中继只是它的一个普通调用方（provider 名 `opencode2dsh`）。
+所以：
+
+- 想用 OpenCode Zen 的免费模型，先把 opencode2dsh 装进 DSH，它会把模型列进 DSH 的提供方列表；
+- 在「上游连接 → 直接用 DSH」里选 `opencode2dsh` 分组下的模型即可，中继不需要任何上游地址或 Key；
+- 是否采用厂商的「伪装」形式，是那个插件与上游之间的约定，与本中继无关：中继不复制、不代替它发请求。
+
 ## 端点
 
 | 方法 | 路径 | 说明 |
