@@ -212,8 +212,15 @@ window.__ModuleLoader__.load({
 
     const originBase = () => {
       try {
+        if (typeof snapshot?.origin === 'string' && /^https?:\/\//i.test(snapshot.origin)) {
+          return snapshot.origin.replace(/\/+$/, '')
+        }
+      } catch {
+        // snapshot 还没加载
+      }
+      try {
         const origin = String(window.location.origin ?? '')
-        if (/^https?:\/\//i.test(origin)) return origin
+        if (/^https?:\/\//i.test(origin)) return origin.replace(/\/+$/, '')
       } catch {
         // 非浏览器环境
       }

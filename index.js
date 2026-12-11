@@ -1184,7 +1184,7 @@ function publicToken(token) {
   }
 }
 
-function statePayload() {
+function statePayload(request) {
   const settings = store.settings
   return {
     settings: {
@@ -1236,11 +1236,32 @@ function statePayload() {
     inflight: guard.inflight,
     recent: guard.recent,
     stateFile: STORE_FILE,
+    origin: webOrigin(request),
   }
 }
 
-function handleState(response) {
-  sendJson(response, 200, statePayload())
+/** DSH 自己的 Web 地址；优先环境变量，其次用请求里的 Host 头（都是回环地址）。 */
+function webOrigin(request) {
+  try {
+    const raw = process.env.DSH_WEB_URL
+    if (raw) {
+      const url = new URL(raw)
+      if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin
+    }
+  } catch {
+    // 环境变量缺失或格式不对
+  }
+  try {
+    const host = String(request?.headers?.host ?? '')
+    if (/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(host)) return `http://${host}`
+  } catch {
+    // 请求对象不可用
+  }
+  return ''
+}
+
+function handleState(request, response) {
+  sendJson(response, 200, statePayload(request))
 }
 
 function normalizeLimit(value) {
@@ -1344,7 +1365,7 @@ async function handleSettings(request, response) {
     guard.failures = 0
   }
   saveState(true)
-  sendJson(response, 200, { ok: true, apiKeyChanged, ...statePayload() })
+  sendJson(response, 200, { ok: true, apiKeyChanged, ...statePayload(request) })
 }
 
 async function handleModels(request, response) {
@@ -1443,7 +1464,7 @@ async function handleUsageReset(request, response) {
     guard.recent = []
   }
   saveState(true)
-  sendJson(response, 200, { ok: true, ...statePayload() })
+  sendJson(response, 200, { ok: true, ...statePayload(request) })
 }
 
 // ---------------------------------------------------------------------------
@@ -1770,6 +1791,7 @@ export function apply(ctx, config = {}) {
               dshReady: llmService !== null,
               dshProviders: dshCatalog.providers.map((item) => item.id),
               dshCatalogError: dshCatalog.error,
+              origin: webOrigin(request),
               endpoints: ENDPOINTS.map((item) => `${store.settings.routePrefix}${item.suffix}`),
               hasKey: hasApiKey(),
               tokens: store.tokens.filter((token) => token.revoked !== true).length,
@@ -1792,7 +1814,7 @@ export function apply(ctx, config = {}) {
           path: STATE_PATH,
           handler(request, response) {
             if (!requireLocal(request, response)) return
-            handleState(response)
+            handleState(request, response)
           },
         }),
       )
