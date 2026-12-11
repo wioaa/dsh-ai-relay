@@ -65,6 +65,10 @@ window.__ModuleLoader__.load({
       tokensUnit: 'token',
       copy: '复制',
       copied: '已复制',
+      quickTitle: '快速接入（给第三方程序）',
+      quickHint: '把接口地址与模型名填进第三方工具的 OpenAI 兼容设置；令牌用下面「令牌」卡片里的本地令牌。',
+      quickBase: '接口地址',
+      quickModel: '模型名',
       stateFile: '状态文件',
       keyFile: '密钥文件',
       usage: '全站今日',
@@ -163,6 +167,10 @@ window.__ModuleLoader__.load({
       tokensUnit: 'tokens',
       copy: 'Copy',
       copied: 'Copied',
+      quickTitle: 'Quick connect (for third-party apps)',
+      quickHint: 'Paste the base URL and model into your app’s OpenAI-compatible settings; use the local token from the Tokens card below.',
+      quickBase: 'Base URL',
+      quickModel: 'Model',
       stateFile: 'State file',
       keyFile: 'Key file',
       usage: 'Global today',
@@ -562,6 +570,31 @@ window.__ModuleLoader__.load({
       const dshModelsOfProvider = dshModels.filter((item) => form.dshProvider === '' || item.provider === form.dshProvider)
       const shownReport = reportPath !== '' ? reportPath : (snapshot.runtime?.lastReportPath ?? '')
 
+      const effectiveModel =
+        (form.upstreamMode === 'dsh'
+          ? form.dshModel ||
+            dshModels.find((item) => item.provider === form.dshProvider)?.id ||
+            dshModels[0]?.id ||
+            ''
+          : form.model || snapshot.models[0] || '') || ''
+      const endpointBase = `${originBase()}${form.routePrefix}`
+      const quickRow = (key, label, value) =>
+        h(
+          'div',
+          { key, style: { ...s.row, alignItems: 'center', marginBottom: '6px' } },
+          h(
+            'div',
+            { style: { flex: '1 1 320px', minWidth: '220px' } },
+            h('div', { style: s.cellLabel }, label),
+            h('div', { style: s.mono }, value === '' ? '—' : value),
+          ),
+          h(
+            'button',
+            { style: s.button, disabled: value === '', onClick: () => copy(value) },
+            t('copy'),
+          ),
+        )
+
       return h(
         'div',
         { style: { padding: '4px 4px 24px' } },
@@ -578,6 +611,15 @@ window.__ModuleLoader__.load({
         error !== ''
           ? h('div', { style: { fontSize: '12px', color: 'var(--dsw-alias-state-danger-primary, #d1242f)', marginBottom: '10px' } }, error)
           : null,
+
+        h(
+          'section',
+          { style: s.card },
+          h('h3', { style: s.h3 }, t('quickTitle')),
+          h('div', { style: { ...s.muted, marginBottom: '8px' } }, t('quickHint')),
+          quickRow('quick-base', t('quickBase'), endpointBase),
+          quickRow('quick-model', t('quickModel'), effectiveModel),
+        ),
 
         h(
           'section',
