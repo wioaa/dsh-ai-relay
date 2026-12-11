@@ -855,6 +855,9 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
     model: entry.id,
     messages: request.messages,
   }
+  // 同一对话派生稳定会话标识：DSH 的 opencode-go 适配器据此补发 x-opencode-session
+  //（没有它就回 MissingSessionID），其它适配器拿它做 prompt cache 亲和。
+  options.sessionId = opencodeSessionId(raw)
   if (request.system !== undefined) options.system = request.system
   if (typeof body.temperature === 'number') options.temperature = body.temperature
   if (typeof body.max_tokens === 'number') options.maxTokens = body.max_tokens
@@ -930,9 +933,12 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
       recordError('upstream:dsh', new Error(`DSH 模型调用失败：${failure.code} ${failure.message}`))
     }
     pushRecent({ at: Date.now(), path, status, ms, token: token.label, outcome: `DSH ${failure.code}` })
-    const compatHint = /MissingSessionID|x-opencode-session/i.test(String(failure.message ?? ''))
-      ? '。模型所在的提供方要 CLI 会话头：在面板「上游连接 → 直接用 DSH」里换成 opencode2dsh 分组的模型，或勾选「模型由面板决定」（forceModel）让本面板指定走哪条池'
-      : ''
+    const message = String(failure.message ?? '')
+    const compatHint = /MissingSessionID|x-opencode-session/i.test(message)
+      ? '。该提供方要求稳定的会话头：本插件已把派生的 sessionId 随请求交给 DSH，若仍报此错，说明当前 DSH 版本的该适配器不发送 x-opencode-session——改用「上游连接 → 自定义转发」直连该端点'
+      : /isn't included|not included in OpenCode Go|model_not_found/i.test(message)
+        ? '。该模型不在当前订阅的计划里：在面板里换一个计划内的模型 id（见上游 /v1/models 清单）'
+        : ''
     if (!headersSent) {
       return apiError(
         response,
