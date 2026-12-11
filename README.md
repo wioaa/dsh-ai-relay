@@ -26,6 +26,11 @@ DSH 模式只做一件事：把调用方的 OpenAI 请求翻译成 DSH 的
 - 在「上游连接 → 直接用 DSH」里选 `opencode2dsh` 分组下的模型即可，中继不需要任何上游地址或 Key；
 - 是否采用厂商的「伪装」形式，是那个插件与上游之间的约定，与本中继无关：中继不复制、不代替它发请求。
 
+同一个模型 id 在 `opencode-go` 与 `opencode2dsh` 两个分组里都出现时，中继会优先选
+`opencode2dsh`（`opencode-go` 通道缺 CLI 会话头，上游会回 `MissingSessionID`）；
+只有调用方显式写 `opencode-go/<model>` 时才尊重显式选择。`opencode2dsh` 没有的模型
+（例如 `longcat-2.5-preview-free`）无法这样重映射，请改选它清单里的模型。
+
 ## 端点
 
 | 方法 | 路径 | 说明 |

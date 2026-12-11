@@ -797,6 +797,14 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
   }
   if (entry === null) entry = catalog.models[0]
 
+  // 兼容 opencode2dsh：同一个模型 id 在两个提供方都有时，优先走 opencode2dsh——
+  // opencode-go 通道把请求直接发到 Zen，却缺少 CLI 的会话头，会被判 MissingSessionID。
+  // 用户显式写了 provider/model 时尊重用户选择，不做替换。
+  if (!wanted.includes('/')) {
+    const compat = catalog.models.find((item) => item.provider === 'opencode2dsh' && item.id === entry.id)
+    if (compat !== undefined && entry.provider !== 'opencode2dsh') entry = compat
+  }
+
   const request = toDshRequest(body)
   if (request.messages.length === 0) {
     return apiError(response, 400, 'dsh-ai-relay: messages 不能为空', 'invalid_request')
@@ -882,11 +890,14 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
       recordError('upstream:dsh', new Error(`DSH 模型调用失败：${failure.code} ${failure.message}`))
     }
     pushRecent({ at: Date.now(), path, status, ms, token: token.label, outcome: `DSH ${failure.code}` })
+    const compatHint = /MissingSessionID|x-opencode-session/i.test(String(failure.message ?? ''))
+      ? '。这个模型所在的提供方需要 opencode2dsh 的 CLI 会话头：请在面板「上游连接 → 直接用 DSH」里改选 opencode2dsh 分组下的模型（例如 deepseek-v4.1-flash-free）'
+      : ''
     if (!headersSent) {
       return apiError(
         response,
         status === 499 ? 502 : status,
-        `dsh-ai-relay: DSH 模型调用失败：${failure.code} ${failure.message}`,
+        `dsh-ai-relay: DSH 模型调用失败：${failure.code} ${failure.message}${compatHint}`,
         'upstream_error',
       )
     }
