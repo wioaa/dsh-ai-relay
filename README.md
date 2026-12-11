@@ -67,6 +67,7 @@ DSH 里可能同时配置了多个提供方，中继不会在它们之间静默�
 | `apiKey` | 空 | 兜底；不推荐写在配置里 |
 | `timeoutMs` | 180000 | 上游响应空闲超时：每收到一段数据就重新计时，长时间无数据则中断 |
 | `maxBodyBytes` | 8388608 | 请求体上限 |
+| `rateLimitEnabled` / `usageLimitEnabled` | true / true | 防滥用（QPS / 并发 / 熔断）与用量限制的总开关；关掉后对应规则完全不生效 |
 | `qps` / `qpsGlobal` | 0 | 单令牌 / 全站每秒请求数；0 不限 |
 | `maxConcurrent` | 8 | 同时转发中的请求数上限，超出返回 429 |
 | `breakerThreshold` / `breakerCooldownMs` | 5 / 60000 | 上游连续失败几次后熔断（503）及熔断时长；0 关闭 |

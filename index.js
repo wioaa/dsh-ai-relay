@@ -74,6 +74,8 @@ const DEFAULTS = {
   routePrefix: '/v1',
   timeoutMs: 180000,
   maxBodyBytes: 8 * 1024 * 1024,
+  rateLimitEnabled: true,
+  usageLimitEnabled: true,
   qps: 0,
   qpsGlobal: 0,
   dailyRequests: 0,
@@ -284,6 +286,8 @@ function normalizeSettings(raw) {
     routePrefix: normalizePrefix(merged.routePrefix),
     timeoutMs: number(merged.timeoutMs, DEFAULTS.timeoutMs, 1000),
     maxBodyBytes: number(merged.maxBodyBytes, DEFAULTS.maxBodyBytes, 1024),
+    rateLimitEnabled: merged.rateLimitEnabled !== false,
+    usageLimitEnabled: merged.usageLimitEnabled !== false,
     qps: number(merged.qps, 0, 0),
     qpsGlobal: number(merged.qpsGlobal, 0, 0),
     dailyRequests: number(merged.dailyRequests, 0, 0),
@@ -427,6 +431,7 @@ function slideHit(bucket, limit, now) {
 }
 
 function enforceQps(token) {
+  if (!store.settings.rateLimitEnabled) return null
   const now = Date.now()
   const { qpsGlobal } = store.settings
   if (qpsGlobal > 0 && !slideHit(globalBucket, qpsGlobal, now)) {
@@ -445,6 +450,7 @@ function limitMessage(label, used, limit, unit = '') {
 }
 
 function enforceQuota(token) {
+  if (!store.settings.usageLimitEnabled) return null
   const settings = store.settings
   const daily = token.usage ?? { requests: 0, tokens: 0 }
   const total = token.total ?? { requests: 0, tokens: 0 }
@@ -477,6 +483,7 @@ function enforceQuota(token) {
 }
 
 function breakerMessage() {
+  if (!store.settings.rateLimitEnabled) return null
   const waitMs = guard.openUntil - Date.now()
   if (waitMs <= 0) return null
   return `上游连续失败已熔断，${Math.ceil(waitMs / 1000)} 秒后重试`
@@ -1032,7 +1039,7 @@ async function handleForward(request, response, path) {
   }
 
   const settings = store.settings
-  if (settings.maxConcurrent > 0 && guard.inflight >= settings.maxConcurrent) {
+  if (settings.rateLimitEnabled && settings.maxConcurrent > 0 && guard.inflight >= settings.maxConcurrent) {
     pushRecent({ at: Date.now(), path, status: 429, ms: 0, token: token.label, outcome: '并发超限' })
     return apiError(response, 429, `dsh-ai-relay: 并发请求已达上限（${settings.maxConcurrent}）`, 'concurrency_limit')
   }
@@ -1265,6 +1272,8 @@ function statePayload(request) {
       opencodeSession: settings.opencodeSession,
       routePrefix: settings.routePrefix,
       timeoutMs: settings.timeoutMs,
+      rateLimitEnabled: settings.rateLimitEnabled,
+      usageLimitEnabled: settings.usageLimitEnabled,
       qps: settings.qps,
       qpsGlobal: settings.qpsGlobal,
       dailyRequests: settings.dailyRequests,
@@ -1358,6 +1367,8 @@ async function handleSettings(request, response) {
   if (source.dshModel !== undefined) next.dshModel = String(source.dshModel).trim().slice(0, 160)
   if (source.forceModel !== undefined) next.forceModel = source.forceModel === true
   if (source.opencodeSession !== undefined) next.opencodeSession = source.opencodeSession === true
+  if (source.rateLimitEnabled !== undefined) next.rateLimitEnabled = source.rateLimitEnabled === true
+  if (source.usageLimitEnabled !== undefined) next.usageLimitEnabled = source.usageLimitEnabled === true
   if (source.upstreamBaseUrl !== undefined) {
     const value = String(source.upstreamBaseUrl).trim()
     if (value !== '' && !/^https?:\/\//i.test(value)) {
@@ -1591,6 +1602,8 @@ function settingsSummary() {
     routePrefix: settings.routePrefix,
     timeoutMs: settings.timeoutMs,
     maxBodyBytes: settings.maxBodyBytes,
+    rateLimitEnabled: settings.rateLimitEnabled,
+    usageLimitEnabled: settings.usageLimitEnabled,
     qps: settings.qps,
     qpsGlobal: settings.qpsGlobal,
     dailyRequests: settings.dailyRequests,

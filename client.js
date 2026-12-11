@@ -48,7 +48,9 @@ window.__ModuleLoader__.load({
       breakerOpen: '熔断中',
       breakerClosed: '正常',
       unlimited: '0 = 不限',
+      guardToggle: '启用防滥用（QPS / 并发 / 熔断）',
       quotaTitle: '用量上限',
+      quotaToggle: '启用用量限制',
       perToken: '单个令牌',
       global: '全站',
       daily: '每日',
@@ -152,7 +154,9 @@ window.__ModuleLoader__.load({
       breakerOpen: 'Tripped',
       breakerClosed: 'Closed',
       unlimited: '0 = unlimited',
+      guardToggle: 'Enable rate limiting (QPS / concurrency / breaker)',
       quotaTitle: 'Usage limits',
+      quotaToggle: 'Enable usage limits',
       perToken: 'Per token',
       global: 'Global',
       daily: 'Daily',
@@ -348,6 +352,8 @@ window.__ModuleLoader__.load({
         dshModel: data.settings.dshModel ?? '',
         forceModel: data.settings.forceModel === true,
         opencodeSession: data.settings.opencodeSession === true,
+        rateLimitEnabled: data.settings.rateLimitEnabled !== false,
+        usageLimitEnabled: data.settings.usageLimitEnabled !== false,
         routePrefix: data.settings.routePrefix ?? '/v1',
         apiKey: '',
       }
@@ -420,6 +426,8 @@ window.__ModuleLoader__.load({
           dshModel: form.dshModel,
           forceModel: form.forceModel === true,
           opencodeSession: form.opencodeSession === true,
+          rateLimitEnabled: form.rateLimitEnabled !== false,
+          usageLimitEnabled: form.usageLimitEnabled !== false,
           routePrefix: form.routePrefix,
         }
         if (form.apiKey !== '') body.apiKey = form.apiKey
@@ -538,12 +546,20 @@ window.__ModuleLoader__.load({
       const set = (key) => (event) => setForm({ ...form, [key]: event.target.value })
       const setCheck = (key) => (event) => setForm({ ...form, [key]: event.target.checked })
       const modelOptions = Array.from(new Set([...snapshot.models, snapshot.settings.model].filter(Boolean)))
-      const num = (field, label) =>
+      const num = (field, label, enabled = true) =>
         h(
           'div',
           { key: field },
-          h('div', { style: s.cellLabel }, label),
-          h('input', { style: s.input, type: 'number', min: '0', value: form[field], onChange: set(field) }),
+          h('div', { style: enabled ? s.cellLabel : { ...s.cellLabel, opacity: 0.5 } }, label),
+          h('input', { style: enabled ? s.input : { ...s.input, opacity: 0.5 }, type: 'number', min: '0', value: form[field], disabled: !enabled, onChange: set(field) }),
+        )
+      // 分组开关：关掉整块功能（后端不再拦截），界面上把该组输入一起置灰。
+      const groupToggle = (key, onText) =>
+        h(
+          'label',
+          { key: `${key}-toggle`, style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px' } },
+          h('input', { type: 'checkbox', checked: form[key] !== false, disabled: busy !== '', onChange: setCheck(key) }),
+          h('span', { style: s.muted }, onText),
         )
 
       const savedMode = snapshot.settings.upstreamMode === 'dsh' ? 'dsh' : 'custom'
@@ -805,15 +821,20 @@ window.__ModuleLoader__.load({
         h(
           'section',
           { style: s.card },
-          h('h3', { style: s.h3 }, `${t('guardTitle')}`),
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' } },
+            h('h3', { style: s.h3 }, `${t('guardTitle')}`),
+            groupToggle('rateLimitEnabled', t('guardToggle')),
+          ),
           h(
             'div',
             { style: s.grid },
-            num('qps', t('qps')),
-            num('qpsGlobal', t('qpsGlobal')),
-            num('maxConcurrent', t('maxConcurrent')),
-            num('breakerThreshold', t('breakerThreshold')),
-            num('breakerCooldownMs', t('breakerCooldown')),
+            num('qps', t('qps'), form.rateLimitEnabled !== false),
+            num('qpsGlobal', t('qpsGlobal'), form.rateLimitEnabled !== false),
+            num('maxConcurrent', t('maxConcurrent'), form.rateLimitEnabled !== false),
+            num('breakerThreshold', t('breakerThreshold'), form.rateLimitEnabled !== false),
+            num('breakerCooldownMs', t('breakerCooldown'), form.rateLimitEnabled !== false),
             num('timeoutMs', t('timeoutField')),
           ),
           h('div', { style: s.muted }, `${t('unlimited')}`),
@@ -822,18 +843,23 @@ window.__ModuleLoader__.load({
         h(
           'section',
           { style: s.card },
-          h('h3', { style: s.h3 }, t('quotaTitle')),
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' } },
+            h('h3', { style: s.h3 }, t('quotaTitle')),
+            groupToggle('usageLimitEnabled', t('quotaToggle')),
+          ),
           h(
             'div',
             { style: s.grid },
-            num('dailyRequests', `${t('perToken')} · ${t('daily')} ${t('requests')}`),
-            num('dailyTokens', `${t('perToken')} · ${t('daily')} ${t('tokens')}`),
-            num('totalRequests', `${t('perToken')} · ${t('total')} ${t('requests')}`),
-            num('totalTokens', `${t('perToken')} · ${t('total')} ${t('tokens')}`),
-            num('globalDailyRequests', `${t('global')} · ${t('daily')} ${t('requests')}`),
-            num('globalDailyTokens', `${t('global')} · ${t('daily')} ${t('tokens')}`),
-            num('globalTotalRequests', `${t('global')} · ${t('total')} ${t('requests')}`),
-            num('globalTotalTokens', `${t('global')} · ${t('total')} ${t('tokens')}`),
+            num('dailyRequests', `${t('perToken')} · ${t('daily')} ${t('requests')}`, form.usageLimitEnabled !== false),
+            num('dailyTokens', `${t('perToken')} · ${t('daily')} ${t('tokens')}`, form.usageLimitEnabled !== false),
+            num('totalRequests', `${t('perToken')} · ${t('total')} ${t('requests')}`, form.usageLimitEnabled !== false),
+            num('totalTokens', `${t('perToken')} · ${t('total')} ${t('tokens')}`, form.usageLimitEnabled !== false),
+            num('globalDailyRequests', `${t('global')} · ${t('daily')} ${t('requests')}`, form.usageLimitEnabled !== false),
+            num('globalDailyTokens', `${t('global')} · ${t('daily')} ${t('tokens')}`, form.usageLimitEnabled !== false),
+            num('globalTotalRequests', `${t('global')} · ${t('total')} ${t('requests')}`, form.usageLimitEnabled !== false),
+            num('globalTotalTokens', `${t('global')} · ${t('total')} ${t('tokens')}`, form.usageLimitEnabled !== false),
           ),
           h(
             'div',
