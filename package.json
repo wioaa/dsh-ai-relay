@@ -1,0 +1,33 @@
+{
+  "name": "dsh-ai-relay",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "把上游 AI 服务的 OpenAI 兼容接口经 DSH 中转：真 Key 只留本机，第三方工具只拿令牌；内置模型选择、QPS/并发/每日与累计用量限额、熔断与调用审计。",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "package.json"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  }
+}

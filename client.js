@@ -1,0 +1,585 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-ai-relay',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+
+    const API = '/dsh-ai-relay'
+
+    const zh = {
+      nav: 'AI 接口转发',
+      title: '把上游 AI 服务转发给本机程序',
+      subtitle: '程序拿到的只是这里签发的访问令牌；真 Key 只留在本机密钥文件里，所有调用都经 DSH 转出。',
+      connection: '上游连接',
+      upstream: '上游地址',
+      upstreamHint: 'OpenAI 兼容服务的根地址，例如 https://api.deepseek.com',
+      apiKey: '上游 API Key',
+      apiKeySaved: '已保存（留空则不修改）',
+      apiKeyEmpty: '尚未配置，粘贴后保存',
+      routePrefix: '兼容根路径',
+      routePrefixHint: '本机端点形如',
+      save: '保存',
+      saving: '保存中…',
+      saved: '已保存',
+      test: '测试连接',
+      testing: '测试中…',
+      model: '默认模型',
+      modelAuto: '不指定（沿用请求里的 model）',
+      refresh: '刷新模型列表',
+      modelHint: '请求里没写 model 时用它；此列表来自上游 /v1/models。',
+      guardTitle: '防滥用',
+      qps: '单令牌 QPS',
+      qpsGlobal: '全站 QPS',
+      maxConcurrent: '并发上限',
+      breakerThreshold: '熔断阈值（连败次数）',
+      breakerCooldown: '熔断冷却（毫秒）',
+      breakerOpen: '熔断中',
+      breakerClosed: '正常',
+      unlimited: '0 = 不限',
+      quotaTitle: '用量上限',
+      perToken: '单个令牌',
+      global: '全站',
+      daily: '每日',
+      total: '累计',
+      requests: '请求数',
+      tokens: 'Token 数',
+      tokensLabel: '访问令牌',
+      tokenHint: '给调用方（翻译工具等）填它的 Key 位置。明文只在创建时显示一次。',
+      tokenLabel: '用途备注，如「翻译工具」',
+      create: '创建',
+      revoke: '吊销',
+      revoked: '已吊销',
+      active: '可用',
+      today: '今日',
+      requestsUnit: '次',
+      tokensUnit: 'token',
+      copy: '复制',
+      copied: '已复制',
+      stateFile: '状态文件',
+      keyFile: '密钥文件',
+      usage: '全站今日',
+      allTime: '全站累计',
+      needKey: '未配置上游 Key，转发会返回 500。',
+      ready: '就绪',
+      refreshFailed: '加载失败',
+      noModels: '上游没有返回模型列表',
+      createdPrefix: '新令牌（只显示这一次）',
+      empty: '还没有令牌',
+      requestFailed: '请求失败',
+      recent: '最近调用',
+      recentEmpty: '暂无调用记录',
+      resetTotal: '重置累计用量',
+      resetDaily: '重置今日用量',
+      resetBreaker: '解除熔断',
+      resetDone: '已重置',
+      inflight: '进行中',
+    }
+
+    const en = {
+      nav: 'AI relay',
+      title: 'Relay an upstream AI service to local tools',
+      subtitle: 'Your tool only gets an access token issued here; the real key stays in a local key file.',
+      connection: 'Upstream',
+      upstream: 'Base URL',
+      upstreamHint: 'OpenAI-compatible root, e.g. https://api.deepseek.com',
+      apiKey: 'Upstream API key',
+      apiKeySaved: 'Saved (blank = keep)',
+      apiKeyEmpty: 'Not configured — paste and save',
+      routePrefix: 'Compat base path',
+      routePrefixHint: 'Local endpoints look like',
+      save: 'Save',
+      saving: 'Saving…',
+      saved: 'Saved',
+      test: 'Test',
+      testing: 'Testing…',
+      model: 'Default model',
+      modelAuto: 'Unset (keep request model)',
+      refresh: 'Refresh models',
+      modelHint: 'Used when the request omits a model; list comes from the upstream /v1/models.',
+      guardTitle: 'Abuse protection',
+      qps: 'QPS per token',
+      qpsGlobal: 'Global QPS',
+      maxConcurrent: 'Max concurrency',
+      breakerThreshold: 'Breaker threshold',
+      breakerCooldown: 'Breaker cooldown (ms)',
+      breakerOpen: 'Tripped',
+      breakerClosed: 'Closed',
+      unlimited: '0 = unlimited',
+      quotaTitle: 'Usage limits',
+      perToken: 'Per token',
+      global: 'Global',
+      daily: 'Daily',
+      total: 'Lifetime',
+      requests: 'Requests',
+      tokens: 'Tokens',
+      tokensLabel: 'Access tokens',
+      tokenHint: 'Put one where your tool expects an API key. The plaintext is shown once.',
+      tokenLabel: 'Label, e.g. "translator"',
+      create: 'Create',
+      revoke: 'Revoke',
+      revoked: 'Revoked',
+      active: 'Active',
+      today: 'Today',
+      requestsUnit: 'req',
+      tokensUnit: 'tokens',
+      copy: 'Copy',
+      copied: 'Copied',
+      stateFile: 'State file',
+      keyFile: 'Key file',
+      usage: 'Global today',
+      allTime: 'Global lifetime',
+      needKey: 'No upstream key — relay returns 500.',
+      ready: 'Ready',
+      refreshFailed: 'Load failed',
+      noModels: 'Upstream returned no models',
+      createdPrefix: 'New token (shown once)',
+      empty: 'No tokens yet',
+      requestFailed: 'Request failed',
+      recent: 'Recent calls',
+      recentEmpty: 'No calls yet',
+      resetTotal: 'Reset lifetime usage',
+      resetDaily: 'Reset today',
+      resetBreaker: 'Clear breaker',
+      resetDone: 'Reset',
+      inflight: 'in flight',
+    }
+
+    const s = {
+      card: {
+        border: '1px solid var(--dsh-border-muted, rgba(127,127,127,.3))',
+        borderRadius: '10px',
+        padding: '14px 16px',
+        marginBottom: '12px',
+      },
+      label: { display: 'block', fontSize: '12px', opacity: 0.75, marginBottom: '4px' },
+      input: {
+        width: '100%',
+        boxSizing: 'border-box',
+        padding: '6px 8px',
+        fontSize: '13px',
+        color: 'inherit',
+        background: 'transparent',
+        border: '1px solid var(--dsh-border-muted, rgba(127,127,127,.35))',
+        borderRadius: '6px',
+      },
+      button: {
+        padding: '6px 12px',
+        fontSize: '13px',
+        color: 'inherit',
+        background: 'transparent',
+        border: '1px solid var(--dsh-border-muted, rgba(127,127,127,.45))',
+        borderRadius: '6px',
+        cursor: 'pointer',
+      },
+      primary: {
+        padding: '6px 12px',
+        fontSize: '13px',
+        color: 'var(--dsh-accent-contrast, #fff)',
+        background: 'var(--dsh-accent, #3b82f6)',
+        border: '1px solid transparent',
+        borderRadius: '6px',
+        cursor: 'pointer',
+      },
+      h3: { margin: '0 0 10px', fontSize: '14px', fontWeight: 600 },
+      muted: { fontSize: '12px', opacity: 0.65 },
+      row: { display: 'flex', gap: '8px', alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: '10px' },
+      grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '10px', marginBottom: '10px' },
+      mono: { fontFamily: 'monospace', fontSize: '12px', wordBreak: 'break-all' },
+      cellLabel: { fontSize: '11px', opacity: 0.6, marginBottom: '2px' },
+    }
+
+    const NUMERIC_FIELDS = [
+      'qps',
+      'qpsGlobal',
+      'maxConcurrent',
+      'breakerThreshold',
+      'breakerCooldownMs',
+      'dailyRequests',
+      'dailyTokens',
+      'totalRequests',
+      'totalTokens',
+      'globalDailyRequests',
+      'globalDailyTokens',
+      'globalTotalRequests',
+      'globalTotalTokens',
+      'timeoutMs',
+    ]
+
+    async function call(path, options) {
+      const response = await fetch(`${API}${path}`, options)
+      const text = await response.text()
+      let payload = null
+      try {
+        payload = text === '' ? null : JSON.parse(text)
+      } catch {
+        payload = null
+      }
+      if (!response.ok) {
+        const message = payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`
+        throw new Error(typeof message === 'string' ? message : JSON.stringify(message))
+      }
+      return payload
+    }
+
+    function post(path, body) {
+      return call(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body ?? {}),
+      })
+    }
+
+    function formOf(data) {
+      const form = {
+        upstreamBaseUrl: data.settings.upstreamBaseUrl ?? '',
+        model: data.settings.model ?? '',
+        routePrefix: data.settings.routePrefix ?? '/v1',
+        apiKey: '',
+      }
+      for (const field of NUMERIC_FIELDS) form[field] = String(data.settings[field] ?? 0)
+      return form
+    }
+
+    function Panel({ t }) {
+      const [snapshot, setSnapshot] = React.useState(null)
+      const [form, setForm] = React.useState(() => formOf({ settings: {} }))
+      const [error, setError] = React.useState('')
+      const [notice, setNotice] = React.useState('')
+      const [busy, setBusy] = React.useState('')
+      const [tokenLabel, setTokenLabel] = React.useState('')
+      const [created, setCreated] = React.useState('')
+
+      const applySnapshot = (data) => {
+        setSnapshot(data)
+        setForm(formOf(data))
+      }
+
+      const load = React.useCallback(async () => {
+        try {
+          applySnapshot(await call('/state'))
+          setError('')
+        } catch (cause) {
+          setError(`${t('refreshFailed')}: ${cause.message}`)
+        }
+      }, [t])
+
+      React.useEffect(() => {
+        load()
+      }, [load])
+
+      const flash = (text) => {
+        setNotice(text)
+        window.setTimeout(() => setNotice(''), 2500)
+      }
+
+      const run = async (key, action, successText) => {
+        setBusy(key)
+        try {
+          const result = await action()
+          if (result !== undefined && result !== null) applySnapshot(result)
+          else await load()
+          if (successText !== undefined) flash(successText)
+          setError('')
+        } catch (cause) {
+          setError(`${t('requestFailed')}: ${cause.message}`)
+        } finally {
+          setBusy('')
+        }
+      }
+
+      const payload = () => {
+        const body = { upstreamBaseUrl: form.upstreamBaseUrl, model: form.model, routePrefix: form.routePrefix }
+        if (form.apiKey !== '') body.apiKey = form.apiKey
+        for (const field of NUMERIC_FIELDS) body[field] = Number(form[field]) || 0
+        return body
+      }
+
+      const save = () => run('save', () => post('/settings', payload()), t('saved'))
+      const test = () =>
+        run(
+          'test',
+          async () => {
+            const result = await post('/test')
+            flash(`${result.message}（${result.latencyMs}ms）`)
+            return null
+          },
+          undefined,
+        )
+      const refreshModels = () => run('models', () => call('/models?refresh=1'), t('ready'))
+      const createToken = () =>
+        run(
+          'token',
+          async () => {
+            const result = await post('/tokens', { label: tokenLabel })
+            setCreated(result.token)
+            setTokenLabel('')
+            return call('/state')
+          },
+          undefined,
+        )
+      const revoke = (id) => run('revoke', () => post('/tokens/revoke', { id }), undefined)
+      const reset = (scope) => run(`reset-${scope}`, () => post('/usage/reset', { scope }), t('resetDone'))
+      const copy = async (text) => {
+        try {
+          await navigator.clipboard.writeText(text)
+          flash(t('copied'))
+        } catch {
+          setError('clipboard unavailable')
+        }
+      }
+
+      if (snapshot === null) {
+        return h('div', { style: { padding: '16px', fontSize: '13px' } }, error !== '' ? error : '…')
+      }
+
+      const set = (key) => (event) => setForm({ ...form, [key]: event.target.value })
+      const modelOptions = Array.from(new Set([...snapshot.models, snapshot.settings.model].filter(Boolean)))
+      const num = (field, label) =>
+        h(
+          'div',
+          { key: field },
+          h('div', { style: s.cellLabel }, label),
+          h('input', { style: s.input, type: 'number', min: '0', value: form[field], onChange: set(field) }),
+        )
+
+      const statusBadge = h(
+        'span',
+        { style: { fontSize: '12px' } },
+        snapshot.hasKey
+          ? h('span', { style: { color: 'var(--dsh-success, #16a34a)' } }, `● ${t('ready')}`)
+          : h('span', { style: { color: 'var(--dsh-warning, #d97706)' } }, `● ${t('needKey')}`),
+        h('span', { style: { ...s.muted, marginLeft: '10px' } }, `${t('inflight')}: ${snapshot.inflight}`),
+        snapshot.breaker.open
+          ? h('span', { style: { color: 'var(--dsh-danger, #dc2626)', marginLeft: '10px' } }, `● ${t('breakerOpen')}`)
+          : h('span', { style: { ...s.muted, marginLeft: '10px' } }, t('breakerClosed')),
+      )
+
+      return h(
+        'div',
+        { style: { padding: '4px 4px 24px' } },
+
+        h(
+          'div',
+          { style: { marginBottom: '14px' } },
+          h('h2', { style: { margin: '0 0 4px', fontSize: '16px', fontWeight: 600 } }, t('title')),
+          h('div', { style: s.muted }, t('subtitle')),
+          h('div', { style: { marginTop: '6px' } }, statusBadge),
+        ),
+
+        notice !== '' ? h('div', { style: { ...s.muted, marginBottom: '10px' } }, notice) : null,
+        error !== ''
+          ? h('div', { style: { fontSize: '12px', color: 'var(--dsh-danger, #dc2626)', marginBottom: '10px' } }, error)
+          : null,
+
+        h(
+          'section',
+          { style: s.card },
+          h('h3', { style: s.h3 }, t('connection')),
+          h(
+            'div',
+            { style: s.row },
+            h(
+              'div',
+              { style: { flex: '1 1 260px' } },
+              h('label', { style: s.label }, t('upstream')),
+              h('input', { style: s.input, value: form.upstreamBaseUrl, onChange: set('upstreamBaseUrl'), placeholder: 'https://api.deepseek.com' }),
+            ),
+          ),
+          h('div', { style: { ...s.muted, marginTop: '-6px', marginBottom: '10px' } }, t('upstreamHint')),
+          h(
+            'div',
+            { style: s.row },
+            h(
+              'div',
+              { style: { flex: '0 1 200px' } },
+              h('label', { style: s.label }, t('routePrefix')),
+              h('input', { style: s.input, value: form.routePrefix, onChange: set('routePrefix'), placeholder: '/v1' }),
+            ),
+            h(
+              'div',
+              { style: { ...s.muted, flex: '1 1 240px', paddingBottom: '6px' } },
+              `${t('routePrefixHint')} ${window.location.origin}${form.routePrefix}/chat/completions`,
+            ),
+          ),
+          h(
+            'div',
+            { style: s.row },
+            h(
+              'div',
+              { style: { flex: '1 1 260px' } },
+              h('label', { style: s.label }, t('apiKey')),
+              h('input', {
+                style: s.input,
+                type: 'password',
+                value: form.apiKey,
+                onChange: set('apiKey'),
+                placeholder: snapshot.hasKey ? t('apiKeySaved') : t('apiKeyEmpty'),
+                autoComplete: 'off',
+              }),
+            ),
+            h('button', { style: s.primary, disabled: busy !== '', onClick: save }, busy === 'save' ? t('saving') : t('save')),
+            h('button', { style: s.button, disabled: busy !== '', onClick: test }, busy === 'test' ? t('testing') : t('test')),
+          ),
+          h('div', { style: { ...s.muted, ...s.mono, marginTop: '4px' } }, `${t('keyFile')}: ${snapshot.settings.keyFile}`),
+        ),
+
+        h(
+          'section',
+          { style: s.card },
+          h('h3', { style: s.h3 }, t('model')),
+          h(
+            'div',
+            { style: s.row },
+            h(
+              'div',
+              { style: { flex: '1 1 240px' } },
+              h(
+                'select',
+                { style: s.input, value: form.model, onChange: set('model') },
+                h('option', { value: '' }, t('modelAuto')),
+                modelOptions.map((id) => h('option', { key: id, value: id }, id)),
+              ),
+            ),
+            h('button', { style: s.button, disabled: busy !== '', onClick: refreshModels }, t('refresh')),
+          ),
+          h('div', { style: s.muted }, snapshot.models.length === 0 ? t('noModels') : t('modelHint')),
+        ),
+
+        h(
+          'section',
+          { style: s.card },
+          h('h3', { style: s.h3 }, `${t('guardTitle')}`),
+          h(
+            'div',
+            { style: s.grid },
+            num('qps', t('qps')),
+            num('qpsGlobal', t('qpsGlobal')),
+            num('maxConcurrent', t('maxConcurrent')),
+            num('breakerThreshold', t('breakerThreshold')),
+            num('breakerCooldownMs', t('breakerCooldown')),
+            num('timeoutMs', 'timeout (ms)'),
+          ),
+          h('div', { style: s.muted }, `${t('unlimited')}`),
+        ),
+
+        h(
+          'section',
+          { style: s.card },
+          h('h3', { style: s.h3 }, t('quotaTitle')),
+          h(
+            'div',
+            { style: s.grid },
+            num('dailyRequests', `${t('perToken')} · ${t('daily')} ${t('requests')}`),
+            num('dailyTokens', `${t('perToken')} · ${t('daily')} ${t('tokens')}`),
+            num('totalRequests', `${t('perToken')} · ${t('total')} ${t('requests')}`),
+            num('totalTokens', `${t('perToken')} · ${t('total')} ${t('tokens')}`),
+            num('globalDailyRequests', `${t('global')} · ${t('daily')} ${t('requests')}`),
+            num('globalDailyTokens', `${t('global')} · ${t('daily')} ${t('tokens')}`),
+            num('globalTotalRequests', `${t('global')} · ${t('total')} ${t('requests')}`),
+            num('globalTotalTokens', `${t('global')} · ${t('total')} ${t('tokens')}`),
+          ),
+          h(
+            'div',
+            { style: s.row },
+            h('button', { style: s.primary, disabled: busy !== '', onClick: save }, busy === 'save' ? t('saving') : t('save')),
+            h('button', { style: s.button, disabled: busy !== '', onClick: () => reset('daily') }, t('resetDaily')),
+            h('button', { style: s.button, disabled: busy !== '', onClick: () => reset('total') }, t('resetTotal')),
+            h('button', { style: s.button, disabled: busy !== '', onClick: () => reset('all') }, t('resetBreaker')),
+          ),
+          h(
+            'div',
+            { style: { ...s.muted, marginTop: '2px' } },
+            `${t('usage')}: ${snapshot.daily.requests} ${t('requestsUnit')} / ${snapshot.daily.tokens} ${t('tokensUnit')} · ${t('allTime')}: ${snapshot.total.requests} ${t('requestsUnit')} / ${snapshot.total.tokens} ${t('tokensUnit')}`,
+          ),
+        ),
+
+        h(
+          'section',
+          { style: s.card },
+          h('h3', { style: s.h3 }, t('tokensLabel')),
+          h('div', { style: s.muted }, t('tokenHint')),
+          h(
+            'div',
+            { style: { ...s.row, marginTop: '10px' } },
+            h(
+              'div',
+              { style: { flex: '1 1 220px' } },
+              h('input', { style: s.input, value: tokenLabel, onChange: (event) => setTokenLabel(event.target.value), placeholder: t('tokenLabel') }),
+            ),
+            h('button', { style: s.primary, disabled: busy !== '', onClick: createToken }, t('create')),
+          ),
+          created !== ''
+            ? h(
+                'div',
+                { style: { border: '1px solid var(--dsh-border-muted, rgba(127,127,127,.4))', borderRadius: '8px', padding: '10px', marginTop: '10px' } },
+                h('div', { style: s.muted }, t('createdPrefix')),
+                h('div', { style: { ...s.mono, margin: '6px 0' } }, created),
+                h('button', { style: s.button, onClick: () => copy(created) }, t('copy')),
+              )
+            : null,
+          h(
+            'div',
+            { style: { marginTop: '12px' } },
+            snapshot.tokens.length === 0
+              ? h('div', { style: s.muted }, t('empty'))
+              : snapshot.tokens.map((token) =>
+                  h(
+                    'div',
+                    { key: token.id, style: { ...s.row, justifyContent: 'space-between', marginBottom: '0', padding: '8px 0', borderTop: '1px solid var(--dsh-border-muted, rgba(127,127,127,.2))' } },
+                    h(
+                      'div',
+                      { style: { flex: '1 1 260px' } },
+                      h('div', { style: { fontSize: '13px' } }, token.label),
+                      h(
+                        'div',
+                        { style: { ...s.muted, ...s.mono } },
+                        `${token.id} · ${token.revoked ? t('revoked') : t('active')} · ${t('today')} ${token.usage.requests} ${t('requestsUnit')} / ${token.usage.tokens} ${t('tokensUnit')} · ${t('total')} ${token.total.requests} / ${token.total.tokens}`,
+                      ),
+                    ),
+                    token.revoked ? null : h('button', { style: s.button, disabled: busy !== '', onClick: () => revoke(token.id) }, t('revoke')),
+                  ),
+                ),
+          ),
+        ),
+
+        h(
+          'section',
+          { style: s.card },
+          h('h3', { style: s.h3 }, t('recent')),
+          snapshot.recent.length === 0
+            ? h('div', { style: s.muted }, t('recentEmpty'))
+            : snapshot.recent.slice(0, 10).map((entry, index) =>
+                h(
+                  'div',
+                  { key: index, style: { ...s.mono, opacity: 0.8, padding: '2px 0' } },
+                  `${new Date(entry.at).toLocaleTimeString()} ${String(entry.status).padEnd(3)} ${String(entry.ms).padStart(5)}ms ${entry.token} ${entry.path} ${entry.outcome}`,
+                ),
+              ),
+          h('div', { style: { ...s.muted, ...s.mono, marginTop: '8px' } }, `${t('stateFile')}: ${snapshot.stateFile}`),
+        ),
+      )
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register('dsh-ai-relay', { zh, en }), 'ai-relay: dictionaries')
+        const t = ctx.locale.bind('dsh-ai-relay')
+
+        ctx.slots.inject('settings.section', () =>
+          ctx.slots.register(
+            {
+              name: 'settings.section',
+              id: 'ai-relay',
+              order: 62,
+              label: () => t('nav'),
+              locale: 'dsh-ai-relay',
+              inject: () => ({ t }),
+            },
+            Panel,
+          ),
+        )
+      },
+    }
+  },
+})

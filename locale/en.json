@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "AI relay (OpenAI-compatible)",
+    "description": "Forwards an OpenAI-compatible upstream AI API through this machine's DSH: it serves /v1/chat/completions, /v1/completions, /v1/embeddings and /v1/models on 127.0.0.1, while the real upstream key stays in the DSH_RELAY_API_KEY environment variable, a key file, or the plugin config. Other tools only need the local URL plus the local token. The routes bind to loopback and accept only local callers carrying Authorization: Bearer <local token>. The endpoint disappears when DSH exits, so callers fail to connect."
+  }
+}
