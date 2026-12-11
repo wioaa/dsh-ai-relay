@@ -13,37 +13,17 @@
 
 面板顶部有「快速接入」卡片，直接显示第三方工具要填的**接口地址**（本机 DSH 的真实端口，取自 `DSH_WEB_URL` 或请求的 Host 头）与**模型名**，各带一键复制。
 
-## 与 opencode2dsh 等适配器插件的关系
+## 模型路由
 
 DSH 模式只做一件事：把调用方的 OpenAI 请求翻译成 DSH 的
 `ctx.llm.stream({ provider, model, messages })`，由 DSH 分发给对应提供方的适配器。
-**中继不伪造 CLI 身份、也不冒充其它客户端**；唯一的例外是「自定义转发」里可选勾选的
-OpenCode Go 会话头（按官方对第三方客户端的要求派生，见下）——
-像 [opencode2dsh](https://github.com/FishBottle7/opencode2dsh) 这种「与 CLI 同形」的协议，
-完全由该插件注册的适配器实现，中继只是它的一个普通调用方（provider 名 `opencode2dsh`）。
-所以：
 
-- 想用 OpenCode Zen 的免费模型，先把 opencode2dsh 装进 DSH，它会把模型列进 DSH 的提供方列表；
-- 在「上游连接 → 直接用 DSH」里选 `opencode2dsh` 分组下的模型即可，中继不需要任何上游地址或 Key；
-- 是否采用厂商的「伪装」形式，是那个插件与上游之间的约定，与本中继无关：中继不复制、不代替它发请求。
-
-DSH 里可以有不止一条池：`opencode2dsh`（免费匿名通道）与你自己的 `opencode-go` 订阅
-（或其它带 Key 的提供方）。中继**不会**在两条池之间静默改道：
+DSH 里可能同时配置了多个提供方，中继不会在它们之间静默改道：
 
 - 调用方写 `provider/model`、或模型名在清单里唯一时，按名字走；
-- 同名模型同时出现在两条池里时，按面板「上游连接 → 直接用 DSH」里选定的提供方走；
+- 同名模型同时出现在多个提供方时，按面板「上游连接 → 直接用 DSH」里选定的提供方走；
 - 想完全由面板决定走哪条池（第三方工具只发一个固定模型名时最省事），勾选
-  「模型由面板决定」：调用方的模型名只当占位符、原样回显，实际一律用面板选的提供方与模型；
-- `opencode-go` 通道缺 CLI 会话头时上游会回 `MissingSessionID`——那是该通道的协议限制。
-  想用自己的 Go 订阅，走「自定义转发」：地址填 `https://opencode.ai/inference/go/v1`、
-  模型填 Go 计划里的 id（如 `longcat-2.5`）、填 Go 的 API Key，并勾选「OpenCode Go 会话头」。
-  中继会按「同一对话的第一条用户消息」派生一个稳定的 `x-opencode-session` 发出去——
-  这是 [OpenCode 文档](https://opencode.ai/docs/console/go/#where-can-i-use-it) 对第三方客户端的要求
-  （缺了该头，Go 的推理端点会直接回 400 `MissingSessionID`，实测如此），不是伪造 CLI 身份：
-  中继不发 CLI 的 User-Agent，也不冒充其它客户端。
-
-- 另注意 Go 的免费/受限模型 id 与 Zen 不同：`longcat-2.5-preview-free` 不在 Go 计划内，
-  应填 `longcat-2.5`；完整清单可用 `GET https://opencode.ai/inference/go/v1/models` 查。
+  「模型由面板决定」：调用方的模型名只当占位符、原样回显，实际一律用面板选的提供方与模型。
 
 ## 端点
 
@@ -77,7 +57,9 @@ DSH 里可以有不止一条池：`opencode2dsh`（免费匿名通道）与你�
 | --- | --- | --- |
 | `upstreamMode` | `custom` | `dsh` = 直接用 DSH 的模型服务；`custom` = 用下面的地址与 Key |
 | `dshProvider` / `dshModel` | 空 | DSH 模式下选中的提供方与模型；留空 = 自动取第一个可用模型 |
+| `forceModel` | `false` | 忽略调用方模型名，一律用面板选定的提供方与模型（原样回显调用方的模型名） |
 | `upstreamBaseUrl` | `https://api.deepseek.com` | 上游 OpenAI 兼容根地址；以 `/v1` 结尾也不会重复拼接 |
+| `opencodeSession` | `false` | 自定义模式下随请求发送稳定的 `x-opencode-session` 头（按同一对话首条用户消息派生；上游要求该头时启用） |
 | `routePrefix` | `/v1` | **本插件对外暴露的兼容根路径**，可改成 `/relay/v1` 或留空挂到根；不允许占用 `/dsh-ai-relay` |
 | `model` | 空 | 调用方未传 `model` 时补上的默认模型 |
 | `clientToken` | `local-relay-token` | 本地令牌，调用方放在 `Authorization: Bearer` 里 |
