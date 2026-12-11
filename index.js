@@ -49,7 +49,15 @@ const DIAGNOSTICS_PATH = `${API}/diagnostics`
 const ERROR_REPORT_PATH = `${API}/error-report`
 const RESTART_PATH = `${API}/restart`
 
-const VERSION = '0.3.1'
+/** 版本号以 package.json 为准，避免常量与发布版本漂移。 */
+const VERSION = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+    return typeof pkg.version === 'string' ? pkg.version : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+})()
 
 /** 错误报告目录：只写本机，报告里不含任何 Key / 令牌明文。 */
 const LOG_DIR = join(homedir(), '.dsh', 'ai-relay-logs')

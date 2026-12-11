@@ -210,13 +210,13 @@ window.__ModuleLoader__.load({
       autoRetryHint: 'Loading auto-retries 3 times; repeated errors restart the relay and write a report.',
     }
 
-    const originBase = () => {
+    const originBase = (fromSnapshot) => {
       try {
-        if (typeof snapshot?.origin === 'string' && /^https?:\/\//i.test(snapshot.origin)) {
-          return snapshot.origin.replace(/\/+$/, '')
+        if (typeof fromSnapshot === 'string' && /^https?:\/\//i.test(fromSnapshot)) {
+          return fromSnapshot.replace(/\/+$/, '')
         }
       } catch {
-        // snapshot 还没加载
+        // 忽略
       }
       try {
         const origin = String(window.location.origin ?? '')
@@ -584,7 +584,7 @@ window.__ModuleLoader__.load({
             dshModels[0]?.id ||
             ''
           : form.model || snapshot.models[0] || '') || ''
-      const endpointBase = `${originBase()}${form.routePrefix}`
+      const endpointBase = `${originBase(snapshot.origin)}${form.routePrefix}`
       const quickRow = (key, label, value) =>
         h(
           'div',
@@ -713,7 +713,7 @@ window.__ModuleLoader__.load({
                   h(
                     'div',
                     { style: { ...s.muted, flex: '1 1 240px', paddingBottom: '6px' } },
-                    `${t('routePrefixHint')} ${originBase()}${form.routePrefix}/chat/completions`,
+                    `${t('routePrefixHint')} ${originBase(snapshot.origin)}${form.routePrefix}/chat/completions`,
                   ),
                 ),
                 h(
