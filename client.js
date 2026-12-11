@@ -82,7 +82,26 @@ window.__ModuleLoader__.load({
       resetDaily: '重置今日用量',
       resetBreaker: '解除熔断',
       resetDone: '已重置',
+    numberEmpty: '这些数字项不能留空',
+    clipboardUnavailable: '浏览器不允许读剪贴板，请手动复制',
+    revokeConfirm: '吊销后该令牌立即失效且不可恢复，确定继续？',
+    timeoutField: '超时（毫秒）',
       inflight: '进行中',
+      diagTitle: '自检与错误报告',
+      restartRelay: '重启转发',
+      restarting: '重启中…',
+      restartDone: '已重启转发（缓存与熔断已重置）',
+      genReport: '生成错误报告',
+      generating: '生成中…',
+      reportDone: '错误报告已生成',
+      reportFailed: '错误报告生成失败',
+      reportPath: '报告文件',
+      lastError: '最近错误',
+      noError: '没有记录到错误',
+      retry: '重试',
+      errorsCount: '错误次数',
+      restartsCount: '自愈重启',
+      autoRetryHint: '加载失败会自动重试 3 次；连续报错会自动重启转发并生成报告。',
     }
 
     const en = {
@@ -161,15 +180,56 @@ window.__ModuleLoader__.load({
       resetDaily: 'Reset today',
       resetBreaker: 'Clear breaker',
       resetDone: 'Reset',
+    numberEmpty: 'Numeric fields cannot be empty',
+    clipboardUnavailable: 'Clipboard is not available, copy it manually',
+    revokeConfirm: 'Revoking is irreversible and takes effect immediately. Continue?',
+    timeoutField: 'Timeout (ms)',
       inflight: 'in flight',
+      diagTitle: 'Self-check & error reports',
+      restartRelay: 'Restart relay',
+      restarting: 'Restarting…',
+      restartDone: 'Relay restarted (caches and breaker reset)',
+      genReport: 'Generate error report',
+      generating: 'Generating…',
+      reportDone: 'Error report generated',
+      reportFailed: 'Failed to generate error report',
+      reportPath: 'Report file',
+      lastError: 'Last error',
+      noError: 'No errors recorded',
+      retry: 'Retry',
+      errorsCount: 'Errors',
+      restartsCount: 'Self-heals',
+      autoRetryHint: 'Loading auto-retries 3 times; repeated errors restart the relay and write a report.',
     }
 
+    const originBase = () => {
+      try {
+        const origin = String(window.location.origin ?? '')
+        if (/^https?:\/\//i.test(origin)) return origin
+      } catch {
+        // 非浏览器环境
+      }
+      return 'http://127.0.0.1:<DSH 端口>'
+    }
+
+    const pageColorScheme = () => {
+      try {
+        // DSH 的主题开关是 body[data-ds-dark-theme]；原生 <select> 下拉依赖它决定配色。
+        if (document.body?.hasAttribute?.('data-ds-dark-theme')) return 'dark'
+        const scheme = window.getComputedStyle(document.body).colorScheme
+        if (scheme === 'dark' || scheme === 'light') return scheme
+        return 'light'
+      } catch {
+        return 'light'
+      }
+    }
     const s = {
       card: {
-        border: '1px solid var(--dsh-border-muted, rgba(127,127,127,.3))',
+        border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.3))',
         borderRadius: '10px',
         padding: '14px 16px',
         marginBottom: '12px',
+        background: 'var(--dsw-alias-bg-layer-1, transparent)',
       },
       label: { display: 'block', fontSize: '12px', opacity: 0.75, marginBottom: '4px' },
       input: {
@@ -177,31 +237,42 @@ window.__ModuleLoader__.load({
         boxSizing: 'border-box',
         padding: '6px 8px',
         fontSize: '13px',
-        color: 'inherit',
-        background: 'transparent',
-        border: '1px solid var(--dsh-border-muted, rgba(127,127,127,.35))',
+        color: 'var(--dsw-alias-label-primary, inherit)',
+        background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+        border: '1px solid var(--dsw-alias-input-border, rgba(127,127,127,.35))',
         borderRadius: '6px',
       },
       button: {
         padding: '6px 12px',
         fontSize: '13px',
-        color: 'inherit',
+        color: 'var(--dsw-alias-label-primary, inherit)',
         background: 'transparent',
-        border: '1px solid var(--dsh-border-muted, rgba(127,127,127,.45))',
+        border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.45))',
         borderRadius: '6px',
         cursor: 'pointer',
       },
       primary: {
         padding: '6px 12px',
         fontSize: '13px',
-        color: 'var(--dsh-accent-contrast, #fff)',
-        background: 'var(--dsh-accent, #3b82f6)',
+        color: 'var(--dsw-alias-label-primary-foreground, var(--dsw-alias-label-primary, #fff))',
+        background: 'var(--dsw-alias-button-primary-fill, #1f2328)',
         border: '1px solid transparent',
         borderRadius: '6px',
         cursor: 'pointer',
       },
       h3: { margin: '0 0 10px', fontSize: '14px', fontWeight: 600 },
-      muted: { fontSize: '12px', opacity: 0.65 },
+      muted: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary, inherit)', opacity: 0.9 },
+      select: {
+        width: '100%',
+        boxSizing: 'border-box',
+        padding: '6px 8px',
+        fontSize: '13px',
+        color: 'var(--dsw-alias-label-primary, inherit)',
+        background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+        border: '1px solid var(--dsw-alias-input-border, rgba(127,127,127,.35))',
+        borderRadius: '6px',
+        colorScheme: pageColorScheme(),
+      },
       row: { display: 'flex', gap: '8px', alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: '10px' },
       grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '10px', marginBottom: '10px' },
       mono: { fontFamily: 'monospace', fontSize: '12px', wordBreak: 'break-all' },
@@ -271,19 +342,28 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState('')
       const [tokenLabel, setTokenLabel] = React.useState('')
       const [created, setCreated] = React.useState('')
+      const [reportPath, setReportPath] = React.useState('')
 
-      const applySnapshot = (data) => {
+      const applySnapshot = (data, keepForm = false) => {
+        if (!data || typeof data !== 'object' || !data.settings || typeof data.settings !== 'object') return
         setSnapshot(data)
-        setForm(formOf(data))
+        if (!keepForm) setForm(formOf(data))
       }
 
       const load = React.useCallback(async () => {
-        try {
-          applySnapshot(await call('/state'))
-          setError('')
-        } catch (cause) {
-          setError(`${t('refreshFailed')}: ${cause.message}`)
+        let lastCause = null
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            applySnapshot(await call('/state'))
+            setError('')
+            return true
+          } catch (cause) {
+            lastCause = cause
+            if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 400 * (attempt + 1)))
+          }
         }
+        setError(`${t('refreshFailed')}: ${lastCause?.message ?? ''}`)
+        return false
       }, [t])
 
       React.useEffect(() => {
@@ -295,11 +375,11 @@ window.__ModuleLoader__.load({
         window.setTimeout(() => setNotice(''), 2500)
       }
 
-      const run = async (key, action, successText) => {
+      const run = async (key, action, successText, options = {}) => {
         setBusy(key)
         try {
           const result = await action()
-          if (result !== undefined && result !== null) applySnapshot(result)
+          if (result !== undefined && result !== null) applySnapshot(result, options.keepForm === true)
           else await load()
           if (successText !== undefined) flash(successText)
           setError('')
@@ -320,7 +400,11 @@ window.__ModuleLoader__.load({
           routePrefix: form.routePrefix,
         }
         if (form.apiKey !== '') body.apiKey = form.apiKey
-        for (const field of NUMERIC_FIELDS) body[field] = Number(form[field]) || 0
+        for (const field of NUMERIC_FIELDS) {
+          const raw = String(form[field] ?? '').trim()
+          if (raw === '' || Number.isNaN(Number(raw))) throw new Error(`${t('numberEmpty')}: ${field}`)
+          body[field] = Number(raw)
+        }
         return body
       }
 
@@ -334,9 +418,53 @@ window.__ModuleLoader__.load({
             return null
           },
           undefined,
+          { keepForm: true },
         )
-      const refreshModels = () => run('models', () => call('/models?refresh=1'), t('ready'))
-      const refreshDsh = () => run('dshmodels', () => call('/dsh-models?refresh=1'), t('ready'))
+      const refreshModels = () =>
+        run(
+          'models',
+          async () => {
+            const data = await call('/models?refresh=1')
+            if (data?.error) throw new Error(data.error)
+            return call('/state')
+          },
+          t('ready'),
+          { keepForm: true },
+        )
+      const refreshDsh = () =>
+        run(
+          'dshmodels',
+          async () => {
+            const data = await call('/dsh-models?refresh=1')
+            if (data?.error) throw new Error(data.error)
+            return call('/state')
+          },
+          t('ready'),
+          { keepForm: true },
+        )
+      const restartRelay = () =>
+        run(
+          'restart',
+          async () => {
+            await post('/restart')
+            flash(t('restartDone'))
+            return call('/state')
+          },
+          undefined,
+          { keepForm: true },
+        )
+      const generateReport = () =>
+        run(
+          'report',
+          async () => {
+            const result = await post('/error-report')
+            if (result?.ok !== true) throw new Error(t('reportFailed'))
+            setReportPath(result.path ?? '')
+            flash(t('reportDone'))
+            return null
+          },
+          undefined,
+        )
       const createToken = () =>
         run(
           'token',
@@ -347,15 +475,36 @@ window.__ModuleLoader__.load({
             return call('/state')
           },
           undefined,
+          { keepForm: true },
         )
-      const revoke = (id) => run('revoke', () => post('/tokens/revoke', { id }), undefined)
-      const reset = (scope) => run(`reset-${scope}`, () => post('/usage/reset', { scope }), t('resetDone'))
+      const revoke = (id) => {
+        if (window.confirm(t('revokeConfirm')) !== true) return
+        run(
+          'revoke',
+          async () => {
+            await post('/tokens/revoke', { id })
+            return call('/state')
+          },
+          undefined,
+          { keepForm: true },
+        )
+      }
+      const reset = (scope) =>
+        run(
+          `reset-${scope}`,
+          async () => {
+            await post('/usage/reset', { scope })
+            return call('/state')
+          },
+          t('resetDone'),
+          { keepForm: true },
+        )
       const copy = async (text) => {
         try {
           await navigator.clipboard.writeText(text)
           flash(t('copied'))
         } catch {
-          setError('clipboard unavailable')
+          setError(t('clipboardUnavailable'))
         }
       }
 
@@ -382,17 +531,17 @@ window.__ModuleLoader__.load({
         upstreamReady
           ? h(
               'span',
-              { style: { color: 'var(--dsh-success, #16a34a)' } },
+              { style: { color: 'var(--dsw-alias-state-success-primary, #16a34a)' } },
               `● ${t('ready')}（${savedMode === 'dsh' ? t('modeDsh') : t('modeCustom')}）`,
             )
           : h(
               'span',
-              { style: { color: 'var(--dsh-warning, #d97706)' } },
+              { style: { color: 'var(--dsw-alias-state-warning-primary, #b45309)' } },
               `● ${savedMode === 'dsh' ? (snapshot.dsh?.ready === true ? t('dshNoModel') : t('dshNotReady')) : t('needKey')}`,
             ),
         h('span', { style: { ...s.muted, marginLeft: '10px' } }, `${t('inflight')}: ${snapshot.inflight}`),
         snapshot.breaker.open
-          ? h('span', { style: { color: 'var(--dsh-danger, #dc2626)', marginLeft: '10px' } }, `● ${t('breakerOpen')}`)
+          ? h('span', { style: { color: 'var(--dsw-alias-state-danger-primary, #d1242f)', marginLeft: '10px' } }, `● ${t('breakerOpen')}`)
           : h('span', { style: { ...s.muted, marginLeft: '10px' } }, t('breakerClosed')),
       )
 
@@ -411,6 +560,7 @@ window.__ModuleLoader__.load({
       const dshModels = snapshot.dsh?.models ?? []
       const dshProviders = snapshot.dsh?.providers ?? []
       const dshModelsOfProvider = dshModels.filter((item) => form.dshProvider === '' || item.provider === form.dshProvider)
+      const shownReport = reportPath !== '' ? reportPath : (snapshot.runtime?.lastReportPath ?? '')
 
       return h(
         'div',
@@ -426,7 +576,7 @@ window.__ModuleLoader__.load({
 
         notice !== '' ? h('div', { style: { ...s.muted, marginBottom: '10px' } }, notice) : null,
         error !== ''
-          ? h('div', { style: { fontSize: '12px', color: 'var(--dsh-danger, #dc2626)', marginBottom: '10px' } }, error)
+          ? h('div', { style: { fontSize: '12px', color: 'var(--dsw-alias-state-danger-primary, #d1242f)', marginBottom: '10px' } }, error)
           : null,
 
         h(
@@ -454,7 +604,7 @@ window.__ModuleLoader__.load({
                     h('label', { style: s.label }, t('dshProvider')),
                     h(
                       'select',
-                      { style: s.input, value: form.dshProvider, onChange: set('dshProvider') },
+                      { style: s.select, value: form.dshProvider, onChange: set('dshProvider') },
                       h('option', { value: '' }, t('dshAuto')),
                       dshProviders.map((item) => h('option', { key: item.id, value: item.id }, `${item.name}（${item.id}）`)),
                     ),
@@ -465,7 +615,7 @@ window.__ModuleLoader__.load({
                     h('label', { style: s.label }, t('dshModel')),
                     h(
                       'select',
-                      { style: s.input, value: form.dshModel, onChange: set('dshModel') },
+                      { style: s.select, value: form.dshModel, onChange: set('dshModel') },
                       h('option', { value: '' }, t('dshAuto')),
                       dshModelsOfProvider.map((item) => h('option', { key: `${item.provider}/${item.id}`, value: item.id }, item.name ?? item.id)),
                     ),
@@ -478,7 +628,15 @@ window.__ModuleLoader__.load({
                   h('button', { style: s.primary, disabled: busy !== '', onClick: save }, busy === 'save' ? t('saving') : t('save')),
                   h('button', { style: s.button, disabled: busy !== '', onClick: test }, busy === 'test' ? t('testing') : t('test')),
                 ),
-                snapshot.dsh?.error ? h('div', { style: { ...s.muted, color: 'var(--dsh-danger, #dc2626)' } }, snapshot.dsh.error) : null,
+                snapshot.dsh?.error
+                  ? h(
+                      'div',
+                      { style: { ...s.row, alignItems: 'center', marginTop: '2px' } },
+                      h('div', { style: { flex: '1 1 260px', fontSize: '12px', color: 'var(--dsw-alias-state-danger-primary, #d1242f)' } }, snapshot.dsh.error),
+                      h('button', { style: s.button, disabled: busy !== '', onClick: refreshDsh }, busy === 'dshmodels' ? t('generating') : t('retry')),
+                      h('button', { style: s.button, disabled: busy !== '', onClick: generateReport }, busy === 'report' ? t('generating') : t('genReport')),
+                    )
+                  : null,
               )
             : h(
                 'div',
@@ -506,7 +664,7 @@ window.__ModuleLoader__.load({
                   h(
                     'div',
                     { style: { ...s.muted, flex: '1 1 240px', paddingBottom: '6px' } },
-                    `${t('routePrefixHint')} ${window.location.origin}${form.routePrefix}/chat/completions`,
+                    `${t('routePrefixHint')} ${originBase()}${form.routePrefix}/chat/completions`,
                   ),
                 ),
                 h(
@@ -547,7 +705,7 @@ window.__ModuleLoader__.load({
                     h('label', { style: s.label }, t('dshModel')),
                     h(
                       'select',
-                      { style: s.input, value: form.dshModel, onChange: set('dshModel') },
+                      { style: s.select, value: form.dshModel, onChange: set('dshModel') },
                       h('option', { value: '' }, t('dshAuto')),
                       dshModelsOfProvider.map((item) => h('option', { key: `${item.provider}/${item.id}`, value: item.id }, item.name ?? item.id)),
                     ),
@@ -563,7 +721,7 @@ window.__ModuleLoader__.load({
                   h(
                     'div',
                     { style: { flex: '1 1 240px' } },
-                    h('select', { style: s.input, value: form.model, onChange: set('model') }, [
+                    h('select', { style: s.select, value: form.model, onChange: set('model') }, [
                       h('option', { key: '__auto', value: '' }, t('modelAuto')),
                       ...modelOptions.map((id) => h('option', { key: id, value: id }, id)),
                     ]),
@@ -586,7 +744,7 @@ window.__ModuleLoader__.load({
             num('maxConcurrent', t('maxConcurrent')),
             num('breakerThreshold', t('breakerThreshold')),
             num('breakerCooldownMs', t('breakerCooldown')),
-            num('timeoutMs', 'timeout (ms)'),
+            num('timeoutMs', t('timeoutField')),
           ),
           h('div', { style: s.muted }, `${t('unlimited')}`),
         ),
@@ -613,7 +771,7 @@ window.__ModuleLoader__.load({
             h('button', { style: s.primary, disabled: busy !== '', onClick: save }, busy === 'save' ? t('saving') : t('save')),
             h('button', { style: s.button, disabled: busy !== '', onClick: () => reset('daily') }, t('resetDaily')),
             h('button', { style: s.button, disabled: busy !== '', onClick: () => reset('total') }, t('resetTotal')),
-            h('button', { style: s.button, disabled: busy !== '', onClick: () => reset('all') }, t('resetBreaker')),
+            h('button', { style: s.button, disabled: busy !== '', onClick: () => reset('breaker') }, t('resetBreaker')),
           ),
           h(
             'div',
@@ -640,7 +798,7 @@ window.__ModuleLoader__.load({
           created !== ''
             ? h(
                 'div',
-                { style: { border: '1px solid var(--dsh-border-muted, rgba(127,127,127,.4))', borderRadius: '8px', padding: '10px', marginTop: '10px' } },
+                { style: { border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.4))', borderRadius: '8px', padding: '10px', marginTop: '10px' } },
                 h('div', { style: s.muted }, t('createdPrefix')),
                 h('div', { style: { ...s.mono, margin: '6px 0' } }, created),
                 h('button', { style: s.button, onClick: () => copy(created) }, t('copy')),
@@ -654,7 +812,7 @@ window.__ModuleLoader__.load({
               : snapshot.tokens.map((token) =>
                   h(
                     'div',
-                    { key: token.id, style: { ...s.row, justifyContent: 'space-between', marginBottom: '0', padding: '8px 0', borderTop: '1px solid var(--dsh-border-muted, rgba(127,127,127,.2))' } },
+                    { key: token.id, style: { ...s.row, justifyContent: 'space-between', marginBottom: '0', padding: '8px 0', borderTop: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.2))' } },
                     h(
                       'div',
                       { style: { flex: '1 1 260px' } },
@@ -685,6 +843,38 @@ window.__ModuleLoader__.load({
                 ),
               ),
           h('div', { style: { ...s.muted, ...s.mono, marginTop: '8px' } }, `${t('stateFile')}: ${snapshot.stateFile}`),
+        ),
+
+        h(
+          'section',
+          { style: s.card },
+          h('h3', { style: s.h3 }, t('diagTitle')),
+          h('div', { style: s.muted }, t('autoRetryHint')),
+          h(
+            'div',
+            { style: { ...s.muted, marginTop: '6px' } },
+            `${t('errorsCount')}: ${snapshot.runtime?.errors ?? 0} · ${t('restartsCount')}: ${snapshot.runtime?.restarts ?? 0}`,
+          ),
+          h(
+            'div',
+            { style: { ...s.mono, fontSize: '12px', marginTop: '4px', wordBreak: 'break-all' } },
+            `${t('lastError')}: ${snapshot.runtime?.lastError ? `${snapshot.runtime.lastError.kind} — ${snapshot.runtime.lastError.message}` : t('noError')}`,
+          ),
+          shownReport !== ''
+            ? h(
+                'div',
+                { style: { ...s.row, alignItems: 'center', marginTop: '8px' } },
+                h('div', { style: { flex: '1 1 280px', ...s.mono, fontSize: '12px', wordBreak: 'break-all' } }, `${t('reportPath')}: ${shownReport}`),
+                h('button', { style: s.button, onClick: () => copy(shownReport) }, t('copy')),
+              )
+            : null,
+          h(
+            'div',
+            { style: { ...s.row, marginTop: '8px' } },
+            h('button', { style: s.button, disabled: busy !== '', onClick: load }, t('retry')),
+            h('button', { style: s.button, disabled: busy !== '', onClick: restartRelay }, busy === 'restart' ? t('restarting') : t('restartRelay')),
+            h('button', { style: s.button, disabled: busy !== '', onClick: generateReport }, busy === 'report' ? t('generating') : t('genReport')),
+          ),
         ),
       )
     }

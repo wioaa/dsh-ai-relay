@@ -1,7 +1,8 @@
 # dsh-ai-relay
 
 把 AI 服务的 OpenAI 兼容接口转发到本机 running 的 DSH。第三方工具只配置
-`http://127.0.0.1:4749` 和本地令牌。
+`http://127.0.0.1:<DSH Web 端口>`（端口跟随 DSH Web GUI，本机可见的实际端口以启动时的地址为准，
+常见默认是 4749）和本地令牌。
 
 上游有两种方式（设置页「上游连接」里两个按钮切换）：
 
@@ -15,14 +16,18 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | POST | `/v1/chat/completions` | 对话补全，支持 `stream: true` 的 SSE 透传 |
-| POST | `/v1/completions` | 旧版补全 |
-| POST | `/v1/embeddings` | 向量 |
+| POST | `/v1/completions` | 旧版补全（仅自定义模式；DSH 模式返回 501） |
+| POST | `/v1/embeddings` | 向量（仅自定义模式；DSH 模式返回 501） |
 | GET | `/v1/models` | DSH 模式列出 DSH 模型，自定义模式列出上游模型 |
 | GET | `/dsh-ai-relay/health` | 诊断：上游方式、地址/模型、是否已配置 Key、是否要求令牌 |
-| GET | `/dsh-ai-relay/dsh-models` | DSH 模式下列出可用的 DSH 提供方与模型（`?refresh=1` 跳过缓存） |
+| GET | `/dsh-ai-relay/dsh-models` | DSH 模式下列出可用的 DSH 提供方与模型（`?refresh=1` 跳过缓存；失败时带 `error` / `errorAt` / `attempts`） |
+| GET | `/dsh-ai-relay/diagnostics` | 自检快照：版本、模式、DSH 目录状态、限额、熔断、错误计数、最近错误、报告目录（不含 Key/令牌） |
+| POST | `/dsh-ai-relay/error-report` | 立即生成一份错误报告，返回文件路径 |
+| POST | `/dsh-ai-relay/restart` | 自愈重启：清缓存、合上熔断、重挂兼容路由 |
 
-所有请求必须带 `Authorization: Bearer <clientToken>`（`clientToken` 留空则关闭校验，
-不建议）。只接受回环地址来源。
+所有请求必须带 `Authorization: Bearer <clientToken>`，校验始终开启：`clientToken` 留空时
+插件会在首次启动生成一个随机令牌（面板里可查看/重建）；吊销全部令牌后没有可用令牌，调用一律 403。
+只接受回环地址来源。
 
 ## Key 的读取顺序
 
@@ -44,7 +49,7 @@
 | `clientToken` | `local-relay-token` | 本地令牌，调用方放在 `Authorization: Bearer` 里 |
 | `apiKeyFile` | 空 | 密钥文件路径，支持 `~/` |
 | `apiKey` | 空 | 兜底；不推荐写在配置里 |
-| `timeoutMs` | 180000 | 等待上游响应头的超时 |
+| `timeoutMs` | 180000 | 上游响应空闲超时：每收到一段数据就重新计时，长时间无数据则中断 |
 | `maxBodyBytes` | 8388608 | 请求体上限 |
 | `qps` / `qpsGlobal` | 0 | 单令牌 / 全站每秒请求数；0 不限 |
 | `maxConcurrent` | 8 | 同时转发中的请求数上限，超出返回 429 |
@@ -62,6 +67,18 @@
 `POST /dsh-ai-relay/tokens/revoke` 可随时吊销；`clientToken` 只作为首次启动的默认令牌。
 
 管理接口只接受同源请求（浏览器面板），跨源 `Origin` 一律 403。
+
+## 刷新失败、自愈与错误报告
+
+- **刷新失败**：`/dsh-ai-relay/dsh-models?refresh=1` 会先自动重试一次（共 2 次），仍失败时返回 `200` + `error`、`errorAt`、`attempts`；
+  面板会在连接卡片里显示具体错误，并提供「重试」「生成错误报告」两个按钮。
+- **加载失败**：面板加载状态会自动重试 3 次（400ms / 800ms 退避），仍失败才显示错误，此时仍可点「重试」与「生成错误报告」。
+- **自动重启**：任一路由抛未预期异常会被兜底成 `500`（不再让请求悬挂）；10 秒内累计 3 次会触发一次自愈重启
+  （清模型目录缓存、占用为 0 时重挂兼容路由；**不解除熔断**，避免「重启→清熔断→再失败」循环）。
+  面板「重启转发」是人工操作，会同时解除熔断。熔断冷却结束后也会在 60 秒巡检里自动合上。
+- **错误报告**：写到 `~/.dsh/ai-relay-logs/relay-error-<时间>.json`，保留最近 30 份；内容含版本、模式、限额、
+  熔断、最近 20 次调用、错误堆栈，**不含 Key 与令牌明文**（`sk-*` / `relay_*` / `gho_*` / `Bearer *` 会被打码）。
+  面板「自检与错误报告」卡片可直接生成并复制报告路径。
 
 ## 验证
 
@@ -81,5 +98,10 @@ curl.exe http://127.0.0.1:4749/v1/chat/completions `
 - 只覆盖上面的 OpenAI 兼容路径；厂商私有签名接口（如某些翻译 SDK）不适用。
 - DSH 模式受 DSH 自己的模型配置约束：DSH 里没配提供方/模型时报 503；
   且只转发文本——工具调用与图片会被压成文本标记，不会透传。
+- **管理接口的信任域是「同源即管理员」**：能访问 DSH Web 页面的同源脚本（例如本机已安装插件的前端代码）
+  可以调用 `/dsh-ai-relay/tokens` 签发令牌、改 `upstreamBaseUrl`。这道防线防的是「第三方程序拿到真 Key」，
+  不防「本机已被同源脚本攻陷」；真要更强隔离，请只在本机可信环境使用，或把 DSH 换成隔离账户运行。
+- 限额是「检查后记账」：并发极高时可能少量超发；`/v1/models` 也会计入 QPS 与请求配额。
+- 自定义模式的流式转发会解析 `usage` 记账；上游不返回 `usage` 时该次请求按 0 token 计。
 - 本机其他进程仍能读到令牌和密钥文件——这层解决的是“不把真 Key 交给第三方程序”，
   不是“本机不可信”。

@@ -10,7 +10,7 @@
  * - 状态写在本机 ~/.dsh/ai-relay.json，Key 写在本机 ~/.dsh/ai-relay.key。
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -45,6 +45,15 @@ const LOOPBACK_ADDRESSES = new Set([
 ])
 
 const DSH_MODELS_PATH = `${API}/dsh-models`
+const DIAGNOSTICS_PATH = `${API}/diagnostics`
+const ERROR_REPORT_PATH = `${API}/error-report`
+const RESTART_PATH = `${API}/restart`
+
+const VERSION = '0.3.1'
+
+/** 错误报告目录：只写本机，报告里不含任何 Key / 令牌明文。 */
+const LOG_DIR = join(homedir(), '.dsh', 'ai-relay-logs')
+const MAX_REPORT_FILES = 30
 
 const DEFAULTS = {
   upstreamMode: 'custom',
@@ -130,18 +139,19 @@ function isSameOrigin(request) {
   }
 }
 
-function sendJson(response, status, value) {
+function sendJson(response, status, value, extraHeaders = {}) {
   const payload = JSON.stringify(value)
   response.writeHead(status, {
     'cache-control': 'no-store',
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload),
+    ...extraHeaders,
   })
   response.end(payload)
 }
 
 function apiError(response, status, message, type = 'relay_error') {
-  sendJson(response, status, { error: { message, type } })
+  sendJson(response, status, { error: { message, type } }, { 'x-ai-relay-reason': type })
 }
 
 async function readJsonBody(request, limit = 256 * 1024) {
@@ -212,7 +222,28 @@ let remountForward = null
 let llmService = null
 
 /** DSH 模型目录缓存（provider/model 列表只在面板与 /v1/models 里用）。 */
-const dshCatalog = { at: 0, providers: [], models: [], error: null }
+const dshCatalog = {
+  at: 0,
+  providers: [],
+  models: [],
+  error: null,
+  errorAt: 0,
+  attempts: 0,
+  lastRefreshAt: 0,
+}
+
+/** 自愈 / 错误报告用的运行时状态，不落盘。 */
+const runtime = {
+  startedAt: Date.now(),
+  lastError: null,
+  errors: 0,
+  restarts: 0,
+  lastRestartAt: 0,
+  lastReportPath: null,
+  healUntil: 0,
+  watchdog: null,
+  shuttingDown: false,
+}
 
 /** 把用户填的兼容根路径规范化：空表示挂在根（/chat/completions），否则形如 /v1、/relay/v1。 */
 function normalizePrefix(value) {
@@ -255,6 +286,7 @@ function normalizeSettings(raw) {
     breakerThreshold: number(merged.breakerThreshold, DEFAULTS.breakerThreshold, 0),
     breakerCooldownMs: number(merged.breakerCooldownMs, DEFAULTS.breakerCooldownMs, 1000),
     apiKeyFile: String(merged.apiKeyFile ?? '').trim(),
+    apiKey: String(merged.apiKey ?? '').trim(),
   }
 }
 
@@ -276,7 +308,7 @@ function saveState(immediate = false) {
     try {
       mkdirSync(dirname(STORE_FILE), { recursive: true })
       const payload = JSON.stringify(
-        { version: 2, settings: store.settings, tokens: store.tokens, daily: store.daily, total: store.total },
+        { version: 2, settings: { ...store.settings, apiKey: '' }, tokens: store.tokens, daily: store.daily, total: store.total },
         null,
         2,
       )
@@ -315,11 +347,19 @@ function rollDaily() {
 
 /** 载入状态；首次运行时把 config 里的 clientToken 迁移成可管理的令牌记录。 */
 function loadState(config) {
+  const explicit = {}
+  for (const key of Object.keys(config ?? {})) {
+    if (key === 'clientToken') continue
+    explicit[key] = config[key]
+  }
   store.settings = normalizeSettings(config)
   const existed = existsSync(STORE_FILE)
   const existing = readStateFile()
   if (existing !== null) {
-    if (existing.settings !== undefined) store.settings = normalizeSettings({ ...store.settings, ...existing.settings })
+    if (existing.settings !== undefined) {
+      // config 里显式写过的键优先：改 profile 配置后重启即生效，不被旧状态文件吃掉。
+      store.settings = normalizeSettings({ ...store.settings, ...existing.settings, ...explicit })
+    }
     if (Array.isArray(existing.tokens)) store.tokens = existing.tokens
     if (existing.daily !== undefined) store.daily = { date: today(), requests: 0, tokens: 0, ...existing.daily }
     if (existing.total !== undefined) store.total = { requests: 0, tokens: 0, since: Date.now(), ...existing.total }
@@ -351,7 +391,7 @@ function resolveApiKey() {
   } catch {
     // 未配置
   }
-  return ''
+  return (store.settings.apiKey ?? '').trim()
 }
 
 function hasApiKey() {
@@ -572,15 +612,26 @@ async function handleModelsRequest(request, response) {
 // DSH 内置上游（ctx.llm，不碰 Key）
 // ---------------------------------------------------------------------------
 
-async function refreshDshCatalog() {
+async function refreshDshCatalogOnce() {
   if (llmService === null) {
-    return { providers: [], models: [], error: 'DSH 模型服务尚未就绪（DSH 还在启动）' }
+    return {
+      providers: [],
+      models: [],
+      error: 'DSH 模型服务尚未就绪（DSH 还在启动或未加载 llm 服务）；稍后点「刷新 DSH 模型」，或确认 设置 → 模型 里已配置提供方。',
+    }
   }
   let providers
   try {
     providers = llmService.listProviders()
   } catch (error) {
-    return { providers: [], models: [], error: String(error?.message ?? error) }
+    return { providers: [], models: [], error: `listProviders 失败：${error?.message ?? error}` }
+  }
+  if (!Array.isArray(providers) || providers.length === 0) {
+    return {
+      providers: [],
+      models: [],
+      error: 'DSH 当前没有任何模型提供方；请先在 设置 → 模型 里配置一个提供方与模型。',
+    }
   }
   const models = []
   const failures = []
@@ -597,13 +648,30 @@ async function refreshDshCatalog() {
   return {
     providers: providers.map((provider) => ({ id: provider.id, name: provider.name })),
     models,
-    error: failures.length > 0 ? failures.join('; ') : null,
+    error: failures.length > 0 ? `部分提供方取模型失败：${failures.join('; ')}` : null,
   }
+}
+
+/**
+ * 拉取 DSH 模型目录。首次失败会短暂退避重试（总计 attempts 次），
+ * 全失败时把错误与时间记进 dshCatalog，供面板与 /diagnostics 显示。
+ */
+async function refreshDshCatalog({ attempts = 2, backoffMs = 300 } = {}) {
+  let result = await refreshDshCatalogOnce()
+  let tried = 1
+  while (result.error !== null && tried < attempts) {
+    await new Promise((resolve) => setTimeout(resolve, backoffMs * tried))
+    result = await refreshDshCatalogOnce()
+    tried += 1
+  }
+  dshCatalog.attempts = tried
+  if (result.error !== null) dshCatalog.errorAt = Date.now()
+  return result
 }
 
 async function currentDshCatalog(refresh) {
   if (!refresh && Date.now() - dshCatalog.at < 30_000 && dshCatalog.models.length > 0) return dshCatalog
-  Object.assign(dshCatalog, await refreshDshCatalog(), { at: Date.now() })
+  Object.assign(dshCatalog, await refreshDshCatalog(), { at: Date.now(), lastRefreshAt: Date.now() })
   return dshCatalog
 }
 
@@ -708,6 +776,10 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
       catalog.models.find((item) => item.id === wanted) ??
       catalog.models.find((item) => `${item.provider}/${item.id}` === wanted) ??
       null
+    if (entry === null) {
+      pushRecent({ at: Date.now(), path, status: 400, ms: 0, token: token.label, outcome: `模型不存在：${wanted}` })
+      return apiError(response, 400, `dsh-ai-relay: DSH 里没有模型 ${wanted}`, 'model_not_found')
+    }
   }
   if (entry === null && settings.dshProvider !== '' && settings.dshModel !== '') {
     entry = catalog.models.find((item) => item.provider === settings.dshProvider && item.id === settings.dshModel) ?? null
@@ -798,6 +870,9 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
     noteUpstreamResult(false)
     recordUsage(token, usedTokens)
     const status = failure.code === 'aborted' ? 499 : 502
+    if (failure.code !== 'aborted') {
+      recordError('upstream:dsh', new Error(`DSH 模型调用失败：${failure.code} ${failure.message}`))
+    }
     pushRecent({ at: Date.now(), path, status, ms, token: token.label, outcome: `DSH ${failure.code}` })
     if (!headersSent) {
       return apiError(
@@ -862,6 +937,11 @@ async function handleDshModels(request, response) {
     providers: catalog.providers,
     models: catalog.models,
     error: catalog.error,
+    errorAt: catalog.errorAt,
+    attempts: catalog.attempts,
+    retryable: true,
+    dshReady: llmService !== null,
+    reportPath: runtime.lastReportPath,
     active: { provider: store.settings.dshProvider, model: store.settings.dshModel },
   })
 }
@@ -896,6 +976,14 @@ async function handleForward(request, response, path) {
   guard.inflight += 1
   try {
     if (settings.upstreamMode === 'dsh') {
+      if (!path.endsWith('/chat/completions')) {
+        return apiError(
+          response,
+          501,
+          `dsh-ai-relay: DSH 模式只支持 /chat/completions；${path} 请切到「自定义中转器」后使用`,
+          'not_supported_in_dsh_mode',
+        )
+      }
       let rawBody
       try {
         rawBody = await readBody(request, settings.maxBodyBytes)
@@ -936,7 +1024,11 @@ async function handleForward(request, response, path) {
   const startedAt = Date.now()
   const wantStream = isStreamRequest(raw)
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(new Error('upstream timeout')), settings.timeoutMs)
+  let timer = setTimeout(() => controller.abort(new Error('upstream timeout')), settings.timeoutMs)
+  const bumpIdle = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => controller.abort(new Error('upstream idle timeout')), settings.timeoutMs)
+  }
 
   let upstreamResponse
   try {
@@ -970,8 +1062,6 @@ async function handleForward(request, response, path) {
       `dsh-ai-relay: 上游请求失败：${error?.message ?? String(error)}`,
       timedOut ? 'upstream_timeout' : 'upstream_unreachable',
     )
-  } finally {
-    clearTimeout(timer)
   }
 
   const contentType = upstreamResponse.headers.get('content-type') ?? 'application/json'
@@ -986,7 +1076,7 @@ async function handleForward(request, response, path) {
     headers['x-accel-buffering'] = 'no'
   }
   response.writeHead(upstreamResponse.status, headers)
-  noteUpstreamResult(upstreamResponse.status < 500)
+  noteUpstreamResult(!(upstreamResponse.status >= 500 || upstreamResponse.status === 429))
 
   if (upstreamResponse.body === null) {
     response.end()
@@ -995,21 +1085,67 @@ async function handleForward(request, response, path) {
     return
   }
 
+  if (!response.writableEnded) {
+    response.on('close', () => {
+      if (!response.writableEnded) controller.abort()
+    })
+  }
+
   let usedTokens = 0
   const chunks = []
+  let sseBuffer = ''
+  let sseUsage = null
+  let streamFailure = null
   try {
     for await (const chunk of upstreamResponse.body) {
       if (response.writableEnded) break
-      response.write(chunk)
-      if (!isSse) chunks.push(chunk)
+      bumpIdle()
+      if (isSse) {
+        response.write(chunk)
+        sseBuffer += chunk.toString('utf8')
+        let newline = sseBuffer.indexOf('\n')
+        while (newline !== -1) {
+          const line = sseBuffer.slice(0, newline).trim()
+          sseBuffer = sseBuffer.slice(newline + 1)
+          newline = sseBuffer.indexOf('\n')
+          if (!line.startsWith('data:')) continue
+          const payload = line.slice(5).trim()
+          if (payload === '' || payload === '[DONE]') continue
+          try {
+            const frame = JSON.parse(payload)
+            if (frame && typeof frame.usage === 'object' && frame.usage !== null) sseUsage = frame.usage
+          } catch {
+            // 非 JSON 帧忽略
+          }
+        }
+      } else {
+        chunks.push(chunk)
+      }
     }
   } catch (error) {
-    console.warn(`[ai-relay] ${path} stream aborted after ${Date.now() - startedAt}ms: ${error?.message ?? String(error)}`)
+    streamFailure = error?.message ?? String(error)
+    console.warn(`[ai-relay] ${path} stream aborted after ${Date.now() - startedAt}ms: ${streamFailure}`)
   } finally {
-    response.end()
-    if (!isSse) {
+    clearTimeout(timer)
+    if (isSse) {
+      if (streamFailure !== null && !response.writableEnded) {
+        const frame = JSON.stringify({ error: { message: `dsh-ai-relay: 上游流中断：${streamFailure}`, type: 'relay_upstream_error' } })
+        try {
+          response.write(`event: error\ndata: ${frame}\n\ndata: [DONE]\n\n`)
+        } catch {
+          // 客户端已断开
+        }
+      }
+      if (!response.writableEnded) response.end()
+      if (sseUsage !== null) usedTokens = Number(sseUsage.total_tokens ?? 0) || Number(sseUsage.prompt_tokens ?? 0) + Number(sseUsage.completion_tokens ?? 0)
+    } else {
+      const body = Buffer.concat(chunks)
+      if (!response.writableEnded) {
+        response.write(body)
+        response.end()
+      }
       try {
-        usedTokens = estimateTokens(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+        usedTokens = estimateTokens(JSON.parse(body.toString('utf8')))
       } catch {
         usedTokens = 0
       }
@@ -1021,7 +1157,7 @@ async function handleForward(request, response, path) {
       status: upstreamResponse.status,
       ms: Date.now() - startedAt,
       token: token.label,
-      outcome: `${isSse ? 'stream' : 'json'} ${usedTokens} tok`,
+      outcome: `${isSse ? 'stream' : 'json'} ${usedTokens} tok${streamFailure === null ? '' : ' 中断'}`,
     })
     console.log(
       `[ai-relay] POST ${path} -> ${upstreamResponse.status}${isSse ? ' (stream)' : ''} ${Date.now() - startedAt}ms tokens=${usedTokens}`,
@@ -1081,6 +1217,17 @@ function statePayload() {
       providers: dshCatalog.providers,
       models: dshCatalog.models,
       error: dshCatalog.error,
+      errorAt: dshCatalog.errorAt,
+      attempts: dshCatalog.attempts,
+      lastRefreshAt: dshCatalog.lastRefreshAt,
+    },
+    runtime: {
+      version: VERSION,
+      errors: runtime.errors,
+      lastError: runtime.lastError,
+      restarts: runtime.restarts,
+      lastReportPath: runtime.lastReportPath,
+      reportDir: LOG_DIR,
     },
     tokens: store.tokens.map(publicToken),
     daily: store.daily,
@@ -1136,6 +1283,7 @@ async function handleSettings(request, response) {
   }
   if (source.timeoutMs !== undefined) next.timeoutMs = Math.max(1000, Number(source.timeoutMs) || DEFAULTS.timeoutMs)
   if (source.maxBodyBytes !== undefined) next.maxBodyBytes = Math.max(1024, Number(source.maxBodyBytes) || DEFAULTS.maxBodyBytes)
+  if (source.apiKeyFile !== undefined) next.apiKeyFile = String(source.apiKeyFile).trim().slice(0, 500)
   for (const field of [
     'qps',
     'qpsGlobal',
@@ -1170,7 +1318,12 @@ async function handleSettings(request, response) {
   if (source.clearApiKey === true) {
     const file = next.apiKeyFile !== '' ? expandHome(next.apiKeyFile) : KEY_FILE
     try {
-      writeFileSync(file, '', 'utf8')
+      writeFileSync(file, '', { encoding: 'utf8', mode: 0o600 })
+      try {
+        chmodSync(file, 0o600)
+      } catch {
+        // 已有文件尽量收紧权限，失败不阻塞
+      }
       apiKeyChanged = true
     } catch (error) {
       return sendJson(response, 500, { error: `清空密钥失败：${error?.message ?? String(error)}` })
@@ -1284,8 +1437,11 @@ async function handleUsageReset(request, response) {
     store.daily = { date: today(), requests: 0, tokens: 0 }
     for (const token of store.tokens) token.usage = { date: today(), requests: 0, tokens: 0 }
   }
-  guard.openUntil = 0
-  guard.failures = 0
+  if (scope === 'breaker' || scope === 'all') {
+    guard.openUntil = 0
+    guard.failures = 0
+    guard.recent = []
+  }
   saveState(true)
   sendJson(response, 200, { ok: true, ...statePayload() })
 }
@@ -1315,6 +1471,232 @@ function requireLocalPost(request, response) {
   return true
 }
 
+// ---------------------------------------------------------------------------
+// 错误报告与自愈（刷新失败提示、自动重启、可导出的诊断报告）
+// ---------------------------------------------------------------------------
+
+/** 抹掉可能出现在错误消息 / 堆栈里的敏感串；报告只写本机。 */
+function redactText(value) {
+  return String(value ?? '')
+    .replace(/(sk-[A-Za-z0-9_-]{8,})/g, 'sk-***')
+    .replace(/(relay_[A-Za-z0-9]{8,})/g, 'relay_***')
+    .replace(/(gho_[A-Za-z0-9]{8,})/g, 'gho_***')
+    .replace(/(Bearer\s+)[A-Za-z0-9._-]{8,}/gi, '$1***')
+    .replace(/(apiKey\s*[:=]\s*")[^"]{8,}(")/gi, '$1***$2')
+}
+
+function settingsSummary() {
+  const settings = store.settings
+  return {
+    upstreamMode: settings.upstreamMode,
+    upstreamBaseUrl: settings.upstreamMode === 'dsh' ? 'dsh:internal' : settings.upstreamBaseUrl,
+    model: settings.model,
+    dshProvider: settings.dshProvider,
+    dshModel: settings.dshModel,
+    routePrefix: settings.routePrefix,
+    timeoutMs: settings.timeoutMs,
+    maxBodyBytes: settings.maxBodyBytes,
+    qps: settings.qps,
+    qpsGlobal: settings.qpsGlobal,
+    dailyRequests: settings.dailyRequests,
+    dailyTokens: settings.dailyTokens,
+    totalRequests: settings.totalRequests,
+    totalTokens: settings.totalTokens,
+    globalDailyRequests: settings.globalDailyRequests,
+    globalDailyTokens: settings.globalDailyTokens,
+    globalTotalRequests: settings.globalTotalRequests,
+    globalTotalTokens: settings.globalTotalTokens,
+    maxConcurrent: settings.maxConcurrent,
+    breakerThreshold: settings.breakerThreshold,
+    breakerCooldownMs: settings.breakerCooldownMs,
+    hasKey: hasApiKey(),
+    apiKeyFile: settings.apiKeyFile === '' ? '' : settings.apiKeyFile,
+  }
+}
+
+/** 不带任何 Key / 令牌明文的自检快照（面板与 /diagnostics 用）。 */
+function diagnosticsPayload() {
+  return {
+    ok:
+      runtime.lastError === null &&
+      dshCatalog.error === null &&
+      (store.settings.upstreamMode !== 'dsh' || llmService !== null),
+    version: VERSION,
+    at: new Date().toISOString(),
+    uptimeMs: Date.now() - runtime.startedAt,
+    mode: store.settings.upstreamMode,
+    dshReady: llmService !== null,
+    dshCatalog: {
+      at: dshCatalog.at === 0 ? 0 : new Date(dshCatalog.at).toISOString(),
+      providers: dshCatalog.providers.map((item) => item.id),
+      models: dshCatalog.models.length,
+      error: dshCatalog.error === null ? null : redactText(dshCatalog.error),
+      errorAt: dshCatalog.errorAt === 0 ? 0 : new Date(dshCatalog.errorAt).toISOString(),
+      attempts: dshCatalog.attempts,
+    },
+    settings: settingsSummary(),
+    guard: {
+      inflight: guard.inflight,
+      failures: guard.failures,
+      breakerOpen: guard.openUntil > Date.now(),
+      breakerCooldownMsLeft: Math.max(0, guard.openUntil - Date.now()),
+    },
+    runtime: {
+      errors: runtime.errors,
+      lastError: runtime.lastError,
+      restarts: runtime.restarts,
+      lastRestartAt: runtime.lastRestartAt === 0 ? 0 : new Date(runtime.lastRestartAt).toISOString(),
+      lastReportPath: runtime.lastReportPath,
+    },
+    recent: guard.recent.slice(-20),
+    reportDir: LOG_DIR,
+  }
+}
+
+function pruneReports() {
+  try {
+    const names = readdirSync(LOG_DIR)
+      .filter((name) => name.startsWith('relay-error-'))
+      .sort()
+    for (const name of names.slice(0, Math.max(0, names.length - MAX_REPORT_FILES))) {
+      rmSync(join(LOG_DIR, name), { force: true })
+    }
+  } catch {
+    // 清理失败不影响主流程
+  }
+}
+
+/** 把一次异常落成 JSON 报告，返回文件路径（失败返回 null）。 */
+function writeErrorReport(kind, error, extra = {}) {
+  try {
+    mkdirSync(LOG_DIR, { recursive: true })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const path = join(LOG_DIR, `relay-error-${stamp}.json`)
+    const report = {
+      kind,
+      at: new Date().toISOString(),
+      version: VERSION,
+      node: process.version,
+      platform: `${process.platform} ${process.arch}`,
+      message: redactText(error?.message ?? error ?? ''),
+      stack: redactText(error?.stack ?? ''),
+      diagnostics: diagnosticsPayload(),
+      extra,
+    }
+    writeFileSync(path, `${JSON.stringify(JSON.parse(redactText(JSON.stringify(report))), null, 2)}\n`, 'utf8')
+    runtime.lastReportPath = path
+    pruneReports()
+    return path
+  } catch (failure) {
+    console.warn(`[ai-relay] 写错误报告失败：${failure?.message ?? failure}`)
+    return null
+  }
+}
+
+const reportCooldown = new Map()
+
+function recordError(kind, error) {
+  const message = redactText(error?.message ?? String(error))
+  runtime.errors += 1
+  runtime.lastError = { kind, message, at: Date.now() }
+  const last = reportCooldown.get(kind) ?? 0
+  if (!runtime.shuttingDown && Date.now() - last > 30_000) {
+    reportCooldown.set(kind, Date.now())
+    writeErrorReport(kind, error)
+  }
+}
+
+/**
+ * 自愈重启：清空模型目录缓存、合上熔断、占用为 0 时重挂兼容路由。
+ * 只影响本插件的缓存与路由注册，不中断进行中的请求。
+ */
+function restartRelay(reason, error, options = {}) {
+  const now = Date.now()
+  if (now < runtime.healUntil) return false
+  runtime.healUntil = now + 5000
+  runtime.restarts += 1
+  runtime.lastRestartAt = now
+  dshCatalog.at = 0
+  dshCatalog.error = null
+  dshCatalog.errorAt = 0
+  dshCatalog.attempts = 0
+  store.models.at = 0
+  // 只有面板「重启转发」这种人工操作才解除熔断；自动自愈不清，
+  // 否则连续 5xx 会陷入「重启→清熔断→再次 5xx」的循环。
+  if (options.clearBreaker === true) {
+    guard.failures = 0
+    guard.openUntil = 0
+    guard.recent = []
+  }
+  if (guard.inflight === 0 && remountForward !== null) {
+    try {
+      remountForward()
+    } catch (failure) {
+      console.warn(`[ai-relay] 重挂路由失败：${failure?.message ?? failure}`)
+    }
+  }
+  if (error !== undefined) writeErrorReport(`restart:${reason}`, error, { reason })
+  console.warn(`[ai-relay] 自愈重启 #${runtime.restarts}（${reason}）`)
+  return true
+}
+
+/** 所有路由的统一兜底：未预期异常转成 JSON 错误，并触发错误报告 / 自愈。 */
+function safe(label, handler) {
+  return async (request, response) => {
+    try {
+      await handler(request, response)
+    } catch (error) {
+      recordError(`route:${label}`, error)
+      const recentFailures = guard.recent.filter(
+        (item) => Date.now() - item.at < 10_000 && item.status >= 500 && item.status !== 503,
+      )
+      if (recentFailures.length >= 3) restartRelay(`10 秒内 ${recentFailures.length} 次 500：${label}`, error)
+      if (response.headersSent) {
+        try {
+          response.end()
+        } catch {
+          // 客户端已断开
+        }
+        return
+      }
+      try {
+        apiError(response, 500, `dsh-ai-relay: 内部错误：${error?.message ?? error}`, 'internal_error')
+      } catch {
+        // 连接已断开
+      }
+    }
+  }
+}
+
+/** 每 60 秒一次的小自检：DSH 目录过期/出错时自动重试，熔断冷却结束后自动合上。 */
+function startWatchdog() {
+  // 插件停用再启用时 effect 会重新执行，这里复位停用标记，避免巡检永久失效。
+  runtime.shuttingDown = false
+  if (runtime.watchdog !== null) return
+  runtime.watchdog = setInterval(() => {
+    if (runtime.shuttingDown) return
+    const now = Date.now()
+    if (guard.openUntil !== 0 && guard.openUntil <= now) {
+      guard.openUntil = 0
+      guard.failures = 0
+      console.log('[ai-relay] 熔断冷却结束，自动恢复')
+    }
+    const stale = store.settings.upstreamMode === 'dsh' && (dshCatalog.error !== null || dshCatalog.at === 0)
+    if (stale && llmService !== null) {
+      currentDshCatalog(true).catch((error) => {
+        dshCatalog.error = redactText(error?.message ?? error)
+      })
+    }
+  }, 60_000)
+  runtime.watchdog.unref?.()
+}
+
+function stopWatchdog() {
+  if (runtime.watchdog === null) return
+  clearInterval(runtime.watchdog)
+  runtime.watchdog = null
+}
+
 export function apply(ctx, config = {}) {
   loadState(config)
 
@@ -1334,13 +1716,19 @@ export function apply(ctx, config = {}) {
       const disposers = []
       let forwardDisposers = []
 
+      /** 统一注册入口：每个路由都套上 safe() 兜底，异常走错误报告 + 自愈。 */
+      const register = (route) => {
+        if (typeof route.handler !== 'function') return host.webServer.register(route)
+        return host.webServer.register({ ...route, handler: safe(route.path, route.handler) })
+      }
+
       const mountForwardRoutes = () => {
         for (const dispose of forwardDisposers) dispose()
         forwardDisposers = []
         const prefix = store.settings.routePrefix
         for (const endpoint of ENDPOINTS) {
           forwardDisposers.push(
-            host.webServer.register({
+            register({
               kind: 'exact',
               path: `${prefix}${endpoint.suffix}`,
               async handler(request, response) {
@@ -1368,18 +1756,20 @@ export function apply(ctx, config = {}) {
       remountForward = mountForwardRoutes
 
       disposers.push(
-        host.webServer.register({
+        register({
           kind: 'exact',
           path: HEALTH_PATH,
           handler(request, response) {
             if (!requireLocal(request, response)) return
             sendJson(response, 200, {
               ok: store.settings.upstreamMode === 'dsh' ? llmService !== null : store.settings.upstreamBaseUrl !== '',
+              version: VERSION,
               mode: store.settings.upstreamMode,
               upstream: store.settings.upstreamMode === 'dsh' ? 'dsh:internal' : store.settings.upstreamBaseUrl,
               model: store.settings.upstreamMode === 'dsh' ? store.settings.dshModel : store.settings.model,
               dshReady: llmService !== null,
               dshProviders: dshCatalog.providers.map((item) => item.id),
+              dshCatalogError: dshCatalog.error,
               endpoints: ENDPOINTS.map((item) => `${store.settings.routePrefix}${item.suffix}`),
               hasKey: hasApiKey(),
               tokens: store.tokens.filter((token) => token.revoked !== true).length,
@@ -1387,13 +1777,17 @@ export function apply(ctx, config = {}) {
               total: store.total,
               breakerOpen: guard.openUntil > Date.now(),
               inflight: guard.inflight,
+              errors: runtime.errors,
+              lastError: runtime.lastError,
+              restarts: runtime.restarts,
+              lastReportPath: runtime.lastReportPath,
             })
           },
         }),
       )
 
       disposers.push(
-        host.webServer.register({
+        register({
           kind: 'exact',
           path: STATE_PATH,
           handler(request, response) {
@@ -1404,7 +1798,7 @@ export function apply(ctx, config = {}) {
       )
 
       disposers.push(
-        host.webServer.register({
+        register({
           kind: 'exact',
           path: SETTINGS_PATH,
           handler: async (request, response) => {
@@ -1415,7 +1809,7 @@ export function apply(ctx, config = {}) {
       )
 
       disposers.push(
-        host.webServer.register({
+        register({
           kind: 'exact',
           path: MODELS_PATH,
           handler: async (request, response) => {
@@ -1426,7 +1820,7 @@ export function apply(ctx, config = {}) {
       )
 
       disposers.push(
-        host.webServer.register({
+        register({
           kind: 'exact',
           path: DSH_MODELS_PATH,
           handler: async (request, response) => {
@@ -1437,7 +1831,7 @@ export function apply(ctx, config = {}) {
       )
 
       disposers.push(
-        host.webServer.register({
+        register({
           kind: 'exact',
           path: TEST_PATH,
           handler: async (request, response) => {
@@ -1448,7 +1842,7 @@ export function apply(ctx, config = {}) {
       )
 
       disposers.push(
-        host.webServer.register({
+        register({
           kind: 'exact',
           path: TOKENS_PATH,
           handler: async (request, response) => {
@@ -1459,7 +1853,7 @@ export function apply(ctx, config = {}) {
       )
 
       disposers.push(
-        host.webServer.register({
+        register({
           kind: 'exact',
           path: TOKEN_REVOKE_PATH,
           handler: async (request, response) => {
@@ -1470,7 +1864,7 @@ export function apply(ctx, config = {}) {
       )
 
       disposers.push(
-        host.webServer.register({
+        register({
           kind: 'exact',
           path: USAGE_RESET_PATH,
           handler: async (request, response) => {
@@ -1480,10 +1874,65 @@ export function apply(ctx, config = {}) {
         }),
       )
 
+      disposers.push(
+        register({
+          kind: 'exact',
+          path: DIAGNOSTICS_PATH,
+          handler(request, response) {
+            if (!requireLocal(request, response)) return
+            sendJson(response, 200, diagnosticsPayload())
+          },
+        }),
+      )
+
+      disposers.push(
+        register({
+          kind: 'exact',
+          path: ERROR_REPORT_PATH,
+          handler(request, response) {
+            if (!requireLocalPost(request, response)) return
+            const path = writeErrorReport(
+              'manual',
+              new Error(`面板手动生成：${store.settings.upstreamMode === 'dsh' ? dshCatalog.error ?? 'DSH 目录正常' : '自定义上游'}`),
+              { via: 'panel' },
+            )
+            sendJson(response, path === null ? 500 : 200, {
+              ok: path !== null,
+              path,
+              reportDir: LOG_DIR,
+              lastError: runtime.lastError,
+              dshCatalogError: dshCatalog.error,
+            })
+          },
+        }),
+      )
+
+      disposers.push(
+        register({
+          kind: 'exact',
+          path: RESTART_PATH,
+          handler(request, response) {
+            if (!requireLocalPost(request, response)) return
+            const restarted = restartRelay('manual', undefined, { clearBreaker: true })
+            sendJson(response, 200, {
+              ok: true,
+              restarted,
+              restarts: runtime.restarts,
+              dshCatalogError: dshCatalog.error,
+              lastReportPath: runtime.lastReportPath,
+            })
+          },
+        }),
+      )
+
+      startWatchdog()
+
       console.log(
         `[ai-relay] mounted (${SETTINGS_NS}): admin API + upstream=${store.settings.upstreamBaseUrl || 'unset'}`,
       )
       return () => {
+        runtime.shuttingDown = true
+        stopWatchdog()
         remountForward = null
         for (const dispose of forwardDisposers) dispose()
         for (const dispose of disposers) dispose()
