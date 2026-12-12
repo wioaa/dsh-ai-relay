@@ -79,6 +79,7 @@ const DEFAULTS = {
   usageLimitEnabled: true,
   fixedPort: 0,
   pinModel: false,
+  pinProvider: false,
   lastModel: '',
   lastModelMode: '',
   lastModelAt: 0,
@@ -303,6 +304,7 @@ function normalizeSettings(raw) {
     usageLimitEnabled: merged.usageLimitEnabled !== false,
     fixedPort: Math.min(65535, Math.max(0, Math.floor(Number(merged.fixedPort) || 0))),
     pinModel: merged.pinModel === true,
+    pinProvider: merged.pinProvider === true,
     lastModel: String(merged.lastModel ?? '').slice(0, 200),
     lastModelMode: String(merged.lastModelMode ?? '').slice(0, 20),
     lastModelAt: Math.max(0, Number(merged.lastModelAt) || 0),
@@ -828,13 +830,20 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
     pushRecent({ at: Date.now(), path, status: 503, ms: 0, token: token.label, outcome: 'DSH 模型服务未就绪' })
     return apiError(response, 503, 'dsh-ai-relay: DSH 模型服务尚未就绪，稍后重试', 'llm_unavailable')
   }
+  const wanted = typeof body.model === 'string' ? body.model.trim() : ''
+  const requestedId = wanted.includes('/') ? wanted.slice(wanted.indexOf('/') + 1) : wanted
+
   // 固定模型：面板里选定的 provider/model 直接当准，不再依赖目录刷新（上游清单改动也不影响）。
-  const pinned =
+  const pinnedPair =
     settings.pinModel && settings.dshProvider !== '' && settings.dshModel !== ''
       ? { provider: settings.dshProvider, id: settings.dshModel, name: settings.dshModel }
       : null
-  const catalog = pinned === null ? await currentDshCatalog(false) : dshCatalog
-  if (pinned === null && catalog.models.length === 0) {
+  // 固定提供方：所有请求只走面板选定的那一个池，绝不因调用方的模型名漂到别的池
+  //（订阅池与按余额计费的池混用，费用/可用性会不可预测）。
+  const pinnedProvider = settings.pinProvider && settings.dshProvider !== '' ? settings.dshProvider : ''
+  const pinned = pinnedPair !== null || pinnedProvider !== ''
+  const catalog = pinned ? dshCatalog : await currentDshCatalog(false)
+  if (catalog.models.length === 0 && !pinned) {
     pushRecent({ at: Date.now(), path, status: 503, ms: 0, token: token.label, outcome: 'DSH 无可用模型' })
     return apiError(
       response,
@@ -844,8 +853,25 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
     )
   }
 
-  const wanted = typeof body.model === 'string' ? body.model.trim() : ''
-  let entry = pinned
+  let entry = pinnedPair
+  if (entry === null && pinnedProvider !== '') {
+    const id =
+      settings.dshModel !== ''
+        ? settings.dshModel
+        : requestedId !== ''
+          ? requestedId
+          : (catalog.models.find((item) => item.provider === pinnedProvider)?.id ?? '')
+    if (id === '') {
+      pushRecent({ at: Date.now(), path, status: 400, ms: 0, token: token.label, outcome: `固定提供方 ${pinnedProvider} 无模型` })
+      return apiError(
+        response,
+        400,
+        `dsh-ai-relay: 已固定提供方 ${pinnedProvider}，但没有可用的模型名：请在面板里选一个模型，或让调用方传 model`,
+        'model_not_found',
+      )
+    }
+    entry = { provider: pinnedProvider, id, name: id }
+  }
   // forceModel：模型选择完全由本面板决定，调用方给的 model 只当占位名（原样回显）。
   if (entry === null && settings.forceModel) {
     if (settings.dshProvider !== '' && settings.dshModel !== '') {
@@ -1310,6 +1336,7 @@ function statePayload(request) {
       usageLimitEnabled: settings.usageLimitEnabled,
       fixedPort: settings.fixedPort,
       pinModel: settings.pinModel,
+      pinProvider: settings.pinProvider,
       lastModel: settings.lastModel,
       lastModelMode: settings.lastModelMode,
       lastModelAt: settings.lastModelAt,
@@ -1401,6 +1428,7 @@ function handleHealth(request, response) {
     fixedPort: fixedServer.port,
     fixedPortActive: fixedServer.server !== null,
     fixedPortError: fixedServer.error,
+    pinnedProvider: store.settings.pinProvider ? store.settings.dshProvider : '',
     hasKey: hasApiKey(),
     tokens: store.tokens.filter((token) => token.revoked !== true).length,
     daily: store.daily,
@@ -1597,6 +1625,7 @@ async function handleSettings(request, response) {
     next.fixedPort = port
   }
   if (source.pinModel !== undefined) next.pinModel = source.pinModel === true
+  if (source.pinProvider !== undefined) next.pinProvider = source.pinProvider === true
   if (source.upstreamBaseUrl !== undefined) {
     const value = String(source.upstreamBaseUrl).trim()
     if (value !== '' && !/^https?:\/\//i.test(value)) {

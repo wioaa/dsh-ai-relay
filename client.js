@@ -54,6 +54,8 @@ window.__ModuleLoader__.load({
       fixedPortOn: '已监听',
       fixedPortFail: '未监听',
       pinModelHint: '固定上面选的模型：清单刷新、上游改名都不影响，调用方传的模型名也不再校验',
+      pinProviderLabel: '固定提供方',
+      pinProviderHint: '所有请求只走上面选中的提供方，不再按模型名切池（避免订阅池与按余额计费的池混用，费用可预测）',
       savedTag: '（已保存）',
       lastModel: '上次实际使用：',
       quotaTitle: '用量上限',
@@ -167,6 +169,8 @@ window.__ModuleLoader__.load({
       fixedPortOn: 'Listening on',
       fixedPortFail: 'Not listening',
       pinModelHint: 'Pin the selected model: survives catalog refreshes and upstream renames; caller model names are not validated',
+      pinProviderLabel: 'Pinned provider',
+      pinProviderHint: 'Every request goes only to the provider selected above; never switch pools by model name (keeps subscription vs. pay-per-use predictable)',
       savedTag: ' (saved)',
       lastModel: 'Last used:',
       quotaTitle: 'Usage limits',
@@ -370,6 +374,7 @@ window.__ModuleLoader__.load({
         usageLimitEnabled: data.settings.usageLimitEnabled !== false,
         fixedPort: data.settings.fixedPort ?? 0,
         pinModel: data.settings.pinModel === true,
+        pinProvider: data.settings.pinProvider === true,
         lastModel: data.settings.lastModel ?? '',
         lastModelMode: data.settings.lastModelMode ?? '',
         lastModelAt: data.settings.lastModelAt ?? 0,
@@ -449,6 +454,7 @@ window.__ModuleLoader__.load({
           usageLimitEnabled: form.usageLimitEnabled !== false,
           fixedPort: Number(form.fixedPort) || 0,
           pinModel: form.pinModel === true,
+          pinProvider: form.pinProvider === true,
           routePrefix: form.routePrefix,
         }
         if (form.apiKey !== '') body.apiKey = form.apiKey
@@ -683,6 +689,9 @@ window.__ModuleLoader__.load({
           h('div', { style: { ...s.muted, marginBottom: '8px' } }, t('quickHint')),
           quickRow('quick-base', t('quickBase'), endpointBase),
           quickRow('quick-model', t('quickModel'), effectiveModel),
+          form.pinProvider === true && form.dshProvider !== ''
+            ? quickRow('quick-provider', t('pinnedProviderLabel'), form.dshProvider)
+            : null,
         ),
 
         h(
@@ -712,6 +721,9 @@ window.__ModuleLoader__.load({
                       'select',
                       { style: s.select, value: form.dshProvider, onChange: set('dshProvider') },
                       h('option', { value: '' }, t('dshAuto')),
+                      form.dshProvider !== '' && !dshProviders.some((item) => item.id === form.dshProvider)
+                        ? h('option', { key: 'saved-provider', value: form.dshProvider }, `${form.dshProvider}${t('savedTag')}`)
+                        : null,
                       dshProviders.map((item) => h('option', { key: item.id, value: item.id }, `${item.name}（${item.id}）`)),
                     ),
                   ),
@@ -730,6 +742,12 @@ window.__ModuleLoader__.load({
                     ),
                   ),
                   h('button', { style: s.button, disabled: busy !== '', onClick: refreshDsh }, t('refreshDsh')),
+                ),
+                h(
+                  'label',
+                  { key: 'pin-provider', style: { display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 10, cursor: 'pointer' } },
+                  h('input', { type: 'checkbox', checked: form.pinProvider === true, onChange: setCheck('pinProvider') }),
+                  h('span', { style: s.muted }, t('pinProviderHint')),
                 ),
                 h(
                   'div',
