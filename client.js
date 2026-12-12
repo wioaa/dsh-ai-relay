@@ -49,6 +49,13 @@ window.__ModuleLoader__.load({
       breakerClosed: '正常',
       unlimited: '0 = 不限',
       guardToggle: '启用防滥用（QPS / 并发 / 熔断）',
+      fixedPortLabel: '固定端口（0 = 跟随 DSH 端口）',
+      fixedPortOff: '未启用：外部程序要填 DSH 当前端口，DSH 每次启动可能不同',
+      fixedPortOn: '已监听',
+      fixedPortFail: '未监听',
+      pinModelHint: '固定上面选的模型：清单刷新、上游改名都不影响，调用方传的模型名也不再校验',
+      savedTag: '（已保存）',
+      lastModel: '上次实际使用：',
       quotaTitle: '用量上限',
       quotaToggle: '启用用量限制',
       perToken: '单个令牌',
@@ -155,6 +162,13 @@ window.__ModuleLoader__.load({
       breakerClosed: 'Closed',
       unlimited: '0 = unlimited',
       guardToggle: 'Enable rate limiting (QPS / concurrency / breaker)',
+      fixedPortLabel: 'Fixed port (0 = follow DSH port)',
+      fixedPortOff: 'Off: callers must use the current DSH port, which may change each start',
+      fixedPortOn: 'Listening on',
+      fixedPortFail: 'Not listening',
+      pinModelHint: 'Pin the selected model: survives catalog refreshes and upstream renames; caller model names are not validated',
+      savedTag: ' (saved)',
+      lastModel: 'Last used:',
       quotaTitle: 'Usage limits',
       quotaToggle: 'Enable usage limits',
       perToken: 'Per token',
@@ -354,6 +368,11 @@ window.__ModuleLoader__.load({
         opencodeSession: data.settings.opencodeSession === true,
         rateLimitEnabled: data.settings.rateLimitEnabled !== false,
         usageLimitEnabled: data.settings.usageLimitEnabled !== false,
+        fixedPort: data.settings.fixedPort ?? 0,
+        pinModel: data.settings.pinModel === true,
+        lastModel: data.settings.lastModel ?? '',
+        lastModelMode: data.settings.lastModelMode ?? '',
+        lastModelAt: data.settings.lastModelAt ?? 0,
         routePrefix: data.settings.routePrefix ?? '/v1',
         apiKey: '',
       }
@@ -428,6 +447,8 @@ window.__ModuleLoader__.load({
           opencodeSession: form.opencodeSession === true,
           rateLimitEnabled: form.rateLimitEnabled !== false,
           usageLimitEnabled: form.usageLimitEnabled !== false,
+          fixedPort: Number(form.fixedPort) || 0,
+          pinModel: form.pinModel === true,
           routePrefix: form.routePrefix,
         }
         if (form.apiKey !== '') body.apiKey = form.apiKey
@@ -609,7 +630,18 @@ window.__ModuleLoader__.load({
             dshModels[0]?.id ||
             ''
           : form.model || snapshot.models[0] || '') || ''
-      const endpointBase = `${originBase(snapshot.origin)}${form.routePrefix}`
+      // 固定端口生效时，对外的地址就是这个固定地址；否则跟随 DSH 自己的随机端口。
+      const fixedPort = Number(form.fixedPort) || 0
+      const fixedListen = Number(snapshot.runtime?.fixedPort) || 0
+      const fixedActive = fixedPort > 0 && fixedListen === fixedPort
+      const endpointOrigin = fixedActive ? `http://127.0.0.1:${fixedPort}` : originBase(snapshot.origin)
+      const fixedHint =
+        fixedPort === 0
+          ? t('fixedPortOff')
+          : fixedActive
+            ? `${t('fixedPortOn')} http://127.0.0.1:${fixedPort}`
+            : `${t('fixedPortFail')}${snapshot.runtime?.fixedPortError ? `：${snapshot.runtime.fixedPortError}` : ''}`
+      const endpointBase = `${endpointOrigin}${form.routePrefix}`
       const quickRow = (key, label, value) =>
         h(
           'div',
@@ -691,6 +723,9 @@ window.__ModuleLoader__.load({
                       'select',
                       { style: s.select, value: form.dshModel, onChange: set('dshModel') },
                       h('option', { value: '' }, t('dshAuto')),
+                      form.dshModel !== '' && !dshModelsOfProvider.some((item) => item.id === form.dshModel)
+                        ? h('option', { key: 'saved-dsh', value: form.dshModel }, `${form.dshModel}${t('savedTag')}`)
+                        : null,
                       dshModelsOfProvider.map((item) => h('option', { key: `${item.provider}/${item.id}`, value: item.id }, item.name ?? item.id)),
                     ),
                   ),
@@ -738,7 +773,7 @@ window.__ModuleLoader__.load({
                   h(
                     'div',
                     { style: { ...s.muted, flex: '1 1 240px', paddingBottom: '6px' } },
-                    `${t('routePrefixHint')} ${originBase(snapshot.origin)}${form.routePrefix}/chat/completions`,
+                    `${t('routePrefixHint')} ${endpointOrigin}${form.routePrefix}/chat/completions`,
                   ),
                 ),
                 h(
@@ -762,6 +797,17 @@ window.__ModuleLoader__.load({
                 ),
                 h('div', { style: { ...s.muted, ...s.mono, marginTop: '4px' } }, `${t('keyFile')}: ${snapshot.settings.keyFile}`),
               ),
+          h(
+            'div',
+            { style: { ...s.row, marginTop: '10px' } },
+            h(
+              'div',
+              { style: { flex: '0 1 200px' } },
+              h('label', { style: s.label }, t('fixedPortLabel')),
+              h('input', { style: s.input, type: 'number', min: '0', max: '65535', value: form.fixedPort, onChange: set('fixedPort') }),
+            ),
+            h('div', { style: { ...s.muted, flex: '1 1 240px', paddingBottom: '6px' } }, fixedHint),
+          ),
         ),
 
         h(
@@ -803,6 +849,9 @@ window.__ModuleLoader__.load({
                     { style: { flex: '1 1 240px' } },
                     h('select', { style: s.select, value: form.model, onChange: set('model') }, [
                       h('option', { key: '__auto', value: '' }, t('modelAuto')),
+                      form.model !== '' && !modelOptions.includes(form.model)
+                        ? h('option', { key: 'saved-model', value: form.model }, `${form.model}${t('savedTag')}`)
+                        : null,
                       ...modelOptions.map((id) => h('option', { key: id, value: id }, id)),
                     ]),
                   ),
@@ -816,6 +865,19 @@ window.__ModuleLoader__.load({
                   h('span', { style: s.muted }, t('opencodeSessionHint')),
                 ),
               ],
+          h(
+            'label',
+            { key: 'pin-model', style: { display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 10, cursor: 'pointer' } },
+            h('input', { type: 'checkbox', checked: form.pinModel === true, onChange: setCheck('pinModel') }),
+            h('span', { style: s.muted }, t('pinModelHint')),
+          ),
+          form.lastModel !== ''
+            ? h(
+                'div',
+                { key: 'last-model', style: { ...s.muted, marginTop: '6px' } },
+                `${t('lastModel')} ${form.lastModel}${form.lastModelMode === 'dsh' ? ' · DSH' : ''}`,
+              )
+            : null,
         ),
 
         h(

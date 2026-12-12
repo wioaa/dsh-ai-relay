@@ -11,6 +11,7 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -76,6 +77,11 @@ const DEFAULTS = {
   maxBodyBytes: 8 * 1024 * 1024,
   rateLimitEnabled: true,
   usageLimitEnabled: true,
+  fixedPort: 0,
+  pinModel: false,
+  lastModel: '',
+  lastModelMode: '',
+  lastModelAt: 0,
   qps: 0,
   qpsGlobal: 0,
   dailyRequests: 0,
@@ -230,6 +236,13 @@ let saveTimer = null
 /** 兼容路由重挂载钩子（改根路径时用），apply 时注入。 */
 let remountForward = null
 
+/** 固定端口服务（可选）：让外部程序用不变的本机地址访问，不跟 DSH 端口的随机变化走。 */
+const fixedServer = {
+  server: null,
+  port: 0,
+  error: null,
+}
+
 /** DSH 自身的模型服务（ctx.llm）；「直接调用 DSH 端点」模式用它，不碰任何 Key。 */
 let llmService = null
 
@@ -288,6 +301,11 @@ function normalizeSettings(raw) {
     maxBodyBytes: number(merged.maxBodyBytes, DEFAULTS.maxBodyBytes, 1024),
     rateLimitEnabled: merged.rateLimitEnabled !== false,
     usageLimitEnabled: merged.usageLimitEnabled !== false,
+    fixedPort: Math.min(65535, Math.max(0, Math.floor(Number(merged.fixedPort) || 0))),
+    pinModel: merged.pinModel === true,
+    lastModel: String(merged.lastModel ?? '').slice(0, 200),
+    lastModelMode: String(merged.lastModelMode ?? '').slice(0, 20),
+    lastModelAt: Math.max(0, Number(merged.lastModelAt) || 0),
     qps: number(merged.qps, 0, 0),
     qpsGlobal: number(merged.qpsGlobal, 0, 0),
     dailyRequests: number(merged.dailyRequests, 0, 0),
@@ -520,6 +538,15 @@ function recordUsage(token, tokens) {
 function pushRecent(entry) {
   guard.recent.unshift(entry)
   if (guard.recent.length > RECENT_LIMIT) guard.recent.length = RECENT_LIMIT
+}
+
+/** 记住上一次真正跑成功的模型，面板里可一键「固定」成常用设置。 */
+function noteLastModel(label, mode) {
+  const value = String(label ?? '').slice(0, 200)
+  if (value === '') return
+  store.settings.lastModel = value
+  store.settings.lastModelMode = mode === 'dsh' ? 'dsh' : 'custom'
+  store.settings.lastModelAt = Date.now()
 }
 
 // ---------------------------------------------------------------------------
@@ -801,8 +828,13 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
     pushRecent({ at: Date.now(), path, status: 503, ms: 0, token: token.label, outcome: 'DSH 模型服务未就绪' })
     return apiError(response, 503, 'dsh-ai-relay: DSH 模型服务尚未就绪，稍后重试', 'llm_unavailable')
   }
-  const catalog = await currentDshCatalog(false)
-  if (catalog.models.length === 0) {
+  // 固定模型：面板里选定的 provider/model 直接当准，不再依赖目录刷新（上游清单改动也不影响）。
+  const pinned =
+    settings.pinModel && settings.dshProvider !== '' && settings.dshModel !== ''
+      ? { provider: settings.dshProvider, id: settings.dshModel, name: settings.dshModel }
+      : null
+  const catalog = pinned === null ? await currentDshCatalog(false) : dshCatalog
+  if (pinned === null && catalog.models.length === 0) {
     pushRecent({ at: Date.now(), path, status: 503, ms: 0, token: token.label, outcome: 'DSH 无可用模型' })
     return apiError(
       response,
@@ -813,9 +845,9 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
   }
 
   const wanted = typeof body.model === 'string' ? body.model.trim() : ''
-  let entry = null
+  let entry = pinned
   // forceModel：模型选择完全由本面板决定，调用方给的 model 只当占位名（原样回显）。
-  if (settings.forceModel) {
+  if (entry === null && settings.forceModel) {
     if (settings.dshProvider !== '' && settings.dshModel !== '') {
       entry = catalog.models.find((item) => item.provider === settings.dshProvider && item.id === settings.dshModel) ?? null
     }
@@ -967,6 +999,7 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
   }
 
   noteUpstreamResult(true)
+  noteLastModel(`${entry.provider}/${entry.id}`, 'dsh')
   recordUsage(token, usedTokens)
   pushRecent({
     at: Date.now(),
@@ -1225,6 +1258,7 @@ async function handleForward(request, response, path) {
         usedTokens = 0
       }
     }
+    noteLastModel(settings.model === '' ? '(调用方指定)' : settings.model, 'custom')
     recordUsage(token, usedTokens)
     pushRecent({
       at: Date.now(),
@@ -1274,6 +1308,11 @@ function statePayload(request) {
       timeoutMs: settings.timeoutMs,
       rateLimitEnabled: settings.rateLimitEnabled,
       usageLimitEnabled: settings.usageLimitEnabled,
+      fixedPort: settings.fixedPort,
+      pinModel: settings.pinModel,
+      lastModel: settings.lastModel,
+      lastModelMode: settings.lastModelMode,
+      lastModelAt: settings.lastModelAt,
       qps: settings.qps,
       qpsGlobal: settings.qpsGlobal,
       dailyRequests: settings.dailyRequests,
@@ -1307,6 +1346,9 @@ function statePayload(request) {
       restarts: runtime.restarts,
       lastReportPath: runtime.lastReportPath,
       reportDir: LOG_DIR,
+      fixedPort: fixedServer.port,
+      fixedPortActive: fixedServer.server !== null,
+      fixedPortError: fixedServer.error,
     },
     tokens: store.tokens.map(publicToken),
     daily: store.daily,
@@ -1343,6 +1385,186 @@ function handleState(request, response) {
   sendJson(response, 200, statePayload(request))
 }
 
+/** 健康检查（DSH 路由与固定端口共用同一份实现）。 */
+function handleHealth(request, response) {
+  sendJson(response, 200, {
+    ok: store.settings.upstreamMode === 'dsh' ? llmService !== null : store.settings.upstreamBaseUrl !== '',
+    version: VERSION,
+    mode: store.settings.upstreamMode,
+    upstream: store.settings.upstreamMode === 'dsh' ? 'dsh:internal' : store.settings.upstreamBaseUrl,
+    model: store.settings.upstreamMode === 'dsh' ? store.settings.dshModel : store.settings.model,
+    dshReady: llmService !== null,
+    dshProviders: dshCatalog.providers.map((item) => item.id),
+    dshCatalogError: dshCatalog.error,
+    origin: webOrigin(request),
+    endpoints: ENDPOINTS.map((item) => `${store.settings.routePrefix}${item.suffix}`),
+    fixedPort: fixedServer.port,
+    fixedPortActive: fixedServer.server !== null,
+    fixedPortError: fixedServer.error,
+    hasKey: hasApiKey(),
+    tokens: store.tokens.filter((token) => token.revoked !== true).length,
+    daily: store.daily,
+    total: store.total,
+    breakerOpen: guard.openUntil > Date.now(),
+    inflight: guard.inflight,
+    errors: runtime.errors,
+    lastError: runtime.lastError,
+    restarts: runtime.restarts,
+    lastReportPath: runtime.lastReportPath,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 固定端口（可选）：外部程序用不变的本机地址访问，不跟 DSH 随机端口漂移
+// ---------------------------------------------------------------------------
+
+/**
+ * 按路径找一个处理函数；转发端点的前缀是动态的（面板可改），所以每次请求现算。
+ * 与 DSH 路由注册的是同一批函数，行为完全一致。
+ */
+function fixedRouteFor(pathname) {
+  const prefix = store.settings.routePrefix
+  for (const endpoint of ENDPOINTS) {
+    if (pathname === `${prefix}${endpoint.suffix}`) {
+      return (request, response) => handleForwardEndpoint(request, response, endpoint.upstream)
+    }
+  }
+  switch (pathname) {
+    case HEALTH_PATH:
+      return (request, response) => handleHealth(request, response)
+    case STATE_PATH:
+      return (request, response) => handleState(request, response)
+    case SETTINGS_PATH:
+      return (request, response) => handleSettings(request, response)
+    case MODELS_PATH:
+      return (request, response) => handleModels(request, response)
+    case DSH_MODELS_PATH:
+      return (request, response) => handleDshModels(request, response)
+    case TEST_PATH:
+      return (request, response) => handleTest(request, response)
+    case TOKENS_PATH:
+      return (request, response) => handleTokens(request, response)
+    case TOKEN_REVOKE_PATH:
+      return (request, response) => handleRevoke(request, response)
+    case USAGE_RESET_PATH:
+      return (request, response) => handleUsageReset(request, response)
+    case DIAGNOSTICS_PATH:
+      return (request, response) => sendJson(response, 200, diagnosticsPayload(request))
+    case ERROR_REPORT_PATH:
+      return (request, response) => handleErrorReport(request, response)
+    case RESTART_PATH:
+      return (request, response) => handleRestart(request, response)
+    default:
+      return null
+  }
+}
+
+async function fixedDispatch(request, response) {
+  let pathname = '/'
+  try {
+    pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
+  } catch {
+    pathname = request.url ?? '/'
+  }
+  const route = fixedRouteFor(pathname)
+  if (route === null) {
+    sendJson(response, 404, { error: `未知路径：${pathname}` })
+    return
+  }
+  // 管理类写入与面板走同一道关：POST 且路径在 /dsh-ai-relay 下 → 方法 + 同源校验。
+  if (request.method === 'POST' && pathname.startsWith(`${API}/`)) {
+    if (!requireLocalPost(request, response)) return
+  } else if (!requireLocal(request, response)) {
+    return
+  }
+  try {
+    await route(request, response)
+  } catch (error) {
+    if (!response.writableEnded) {
+      sendJson(response, 500, { error: `dsh-ai-relay: ${error?.message ?? String(error)}` })
+    }
+  }
+}
+
+function stopFixedServer() {
+  const server = fixedServer.server
+  fixedServer.server = null
+  fixedServer.error = null
+  fixedServer.port = 0
+  if (server === null) return Promise.resolve()
+  return new Promise((resolve) => server.close(() => resolve()))
+}
+
+/** 按当前设置起停固定端口服务；端口被占用时只记错误，不影响 DSH 路由。 */
+async function refreshFixedServer() {
+  const desired = Math.min(65535, Math.max(0, Math.floor(Number(store.settings.fixedPort) || 0)))
+  if (desired === 0) {
+    await stopFixedServer()
+    return
+  }
+  if (fixedServer.server !== null && fixedServer.port === desired) return
+  await stopFixedServer()
+  const server = createServer((request, response) => {
+    void fixedDispatch(request, response)
+  })
+  await new Promise((resolve) => {
+    server.once('error', (error) => {
+      fixedServer.error = error?.code === 'EADDRINUSE' ? `端口 ${desired} 已被其它程序占用` : String(error?.message ?? error)
+      console.warn(`[ai-relay] 固定端口 ${desired} 启动失败：${fixedServer.error}`)
+      resolve()
+    })
+    server.listen(desired, '127.0.0.1', () => {
+      fixedServer.server = server
+      fixedServer.port = desired
+      fixedServer.error = null
+      console.log(`[ai-relay] 固定端口已监听 http://127.0.0.1:${desired}`)
+      resolve()
+    })
+  })
+}
+
+function handleErrorReport(request, response) {
+  const path = writeErrorReport(
+    'manual',
+    new Error(`面板手动生成：${store.settings.upstreamMode === 'dsh' ? dshCatalog.error ?? 'DSH 目录正常' : '自定义上游'}`),
+    { via: 'panel' },
+  )
+  sendJson(response, path === null ? 500 : 200, {
+    ok: path !== null,
+    path,
+    reportDir: LOG_DIR,
+    lastError: runtime.lastError,
+    dshCatalogError: dshCatalog.error,
+  })
+}
+
+function handleRestart(request, response) {
+  const restarted = restartRelay('manual', undefined, { clearBreaker: true })
+  sendJson(response, 200, {
+    ok: true,
+    restarted,
+    restarts: runtime.restarts,
+    dshCatalogError: dshCatalog.error,
+    lastReportPath: runtime.lastReportPath,
+  })
+}
+
+/** 兼容转发端点（/chat/completions 等）：DSH 路由与固定端口共用。 */
+async function handleForwardEndpoint(request, response, upstream) {
+  if (upstream === '/v1/models') {
+    if (request.method !== 'GET') {
+      response.writeHead(405, { allow: 'GET' }).end()
+      return
+    }
+    return handleModelsRequest(request, response)
+  }
+  if (request.method !== 'POST') {
+    response.writeHead(405, { allow: 'POST' }).end()
+    return
+  }
+  await handleForward(request, response, upstream)
+}
+
 function normalizeLimit(value) {
   return Math.max(0, Math.floor(Number(value) || 0))
 }
@@ -1369,6 +1591,12 @@ async function handleSettings(request, response) {
   if (source.opencodeSession !== undefined) next.opencodeSession = source.opencodeSession === true
   if (source.rateLimitEnabled !== undefined) next.rateLimitEnabled = source.rateLimitEnabled === true
   if (source.usageLimitEnabled !== undefined) next.usageLimitEnabled = source.usageLimitEnabled === true
+  if (source.fixedPort !== undefined) {
+    const port = Math.floor(Number(source.fixedPort) || 0)
+    if (port < 0 || port > 65535) return sendJson(response, 400, { error: '固定端口必须是 0–65535（0 = 关闭）' })
+    next.fixedPort = port
+  }
+  if (source.pinModel !== undefined) next.pinModel = source.pinModel === true
   if (source.upstreamBaseUrl !== undefined) {
     const value = String(source.upstreamBaseUrl).trim()
     if (value !== '' && !/^https?:\/\//i.test(value)) {
@@ -1448,6 +1676,8 @@ async function handleSettings(request, response) {
     guard.failures = 0
   }
   saveState(true)
+  // 固定端口或路由前缀变了就把独立监听同步一遍（失败只记录，不影响 DSH 路由）。
+  void refreshFixedServer()
   sendJson(response, 200, { ok: true, apiKeyChanged, ...statePayload(request) })
 }
 
@@ -1842,18 +2072,7 @@ export function apply(ctx, config = {}) {
               path: `${prefix}${endpoint.suffix}`,
               async handler(request, response) {
                 if (!requireLocal(request, response)) return
-                if (endpoint.upstream === '/v1/models') {
-                  if (request.method !== 'GET') {
-                    response.writeHead(405, { allow: 'GET' }).end()
-                    return
-                  }
-                  return handleModelsRequest(request, response)
-                }
-                if (request.method !== 'POST') {
-                  response.writeHead(405, { allow: 'POST' }).end()
-                  return
-                }
-                await handleForward(request, response, endpoint.upstream)
+                await handleForwardEndpoint(request, response, endpoint.upstream)
               },
             }),
           )
@@ -1870,28 +2089,7 @@ export function apply(ctx, config = {}) {
           path: HEALTH_PATH,
           handler(request, response) {
             if (!requireLocal(request, response)) return
-            sendJson(response, 200, {
-              ok: store.settings.upstreamMode === 'dsh' ? llmService !== null : store.settings.upstreamBaseUrl !== '',
-              version: VERSION,
-              mode: store.settings.upstreamMode,
-              upstream: store.settings.upstreamMode === 'dsh' ? 'dsh:internal' : store.settings.upstreamBaseUrl,
-              model: store.settings.upstreamMode === 'dsh' ? store.settings.dshModel : store.settings.model,
-              dshReady: llmService !== null,
-              dshProviders: dshCatalog.providers.map((item) => item.id),
-              dshCatalogError: dshCatalog.error,
-              origin: webOrigin(request),
-              endpoints: ENDPOINTS.map((item) => `${store.settings.routePrefix}${item.suffix}`),
-              hasKey: hasApiKey(),
-              tokens: store.tokens.filter((token) => token.revoked !== true).length,
-              daily: store.daily,
-              total: store.total,
-              breakerOpen: guard.openUntil > Date.now(),
-              inflight: guard.inflight,
-              errors: runtime.errors,
-              lastError: runtime.lastError,
-              restarts: runtime.restarts,
-              lastReportPath: runtime.lastReportPath,
-            })
+            handleHealth(request, response)
           },
         }),
       )
@@ -2001,18 +2199,7 @@ export function apply(ctx, config = {}) {
           path: ERROR_REPORT_PATH,
           handler(request, response) {
             if (!requireLocalPost(request, response)) return
-            const path = writeErrorReport(
-              'manual',
-              new Error(`面板手动生成：${store.settings.upstreamMode === 'dsh' ? dshCatalog.error ?? 'DSH 目录正常' : '自定义上游'}`),
-              { via: 'panel' },
-            )
-            sendJson(response, path === null ? 500 : 200, {
-              ok: path !== null,
-              path,
-              reportDir: LOG_DIR,
-              lastError: runtime.lastError,
-              dshCatalogError: dshCatalog.error,
-            })
+            handleErrorReport(request, response)
           },
         }),
       )
@@ -2023,18 +2210,12 @@ export function apply(ctx, config = {}) {
           path: RESTART_PATH,
           handler(request, response) {
             if (!requireLocalPost(request, response)) return
-            const restarted = restartRelay('manual', undefined, { clearBreaker: true })
-            sendJson(response, 200, {
-              ok: true,
-              restarted,
-              restarts: runtime.restarts,
-              dshCatalogError: dshCatalog.error,
-              lastReportPath: runtime.lastReportPath,
-            })
+            handleRestart(request, response)
           },
         }),
       )
 
+      void refreshFixedServer()
       startWatchdog()
 
       console.log(
@@ -2043,6 +2224,7 @@ export function apply(ctx, config = {}) {
       return () => {
         runtime.shuttingDown = true
         stopWatchdog()
+        void stopFixedServer()
         remountForward = null
         for (const dispose of forwardDisposers) dispose()
         for (const dispose of disposers) dispose()
