@@ -56,6 +56,11 @@ window.__ModuleLoader__.load({
       pinModelHint: '固定上面选的模型：清单刷新、上游改名都不影响，调用方传的模型名也不再校验',
       pinProviderLabel: '固定提供方',
       pinProviderHint: '所有请求只走上面选中的提供方，不再按模型名切池（避免订阅池与按余额计费的池混用，费用可预测）',
+      modelElsewhereHint: '模型在下方「模型」卡片里选择，这里只决定用哪个提供方',
+      autoSave: '自动保存',
+      autoSaveOn: '改完约 0.8 秒自动保存',
+      autoSaveOff: '关闭后需手动点「保存」',
+      autoSavePending: '待保存…',
       savedTag: '（已保存）',
       lastModel: '上次实际使用：',
       quotaTitle: '用量上限',
@@ -171,6 +176,11 @@ window.__ModuleLoader__.load({
       pinModelHint: 'Pin the selected model: survives catalog refreshes and upstream renames; caller model names are not validated',
       pinProviderLabel: 'Pinned provider',
       pinProviderHint: 'Every request goes only to the provider selected above; never switch pools by model name (keeps subscription vs. pay-per-use predictable)',
+      modelElsewhereHint: 'Pick the model in the Model card below; this row only chooses the provider',
+      autoSave: 'Auto-save',
+      autoSaveOn: 'Saves about 0.8 s after your last change',
+      autoSaveOff: 'Off: use the Save button',
+      autoSavePending: 'Unsaved…',
       savedTag: ' (saved)',
       lastModel: 'Last used:',
       quotaTitle: 'Usage limits',
@@ -361,6 +371,23 @@ window.__ModuleLoader__.load({
       })
     }
 
+    const AUTO_SAVE_KEY = 'dsh-ai-relay.auto-save'
+    function readAutoSave() {
+      try {
+        const raw = window.localStorage.getItem(AUTO_SAVE_KEY)
+        return raw === null ? true : raw === '1'
+      } catch {
+        return true
+      }
+    }
+    function writeAutoSave(value) {
+      try {
+        window.localStorage.setItem(AUTO_SAVE_KEY, value ? '1' : '0')
+      } catch {
+        // 隐私模式等拿不到 localStorage 时只影响本次会话的记忆
+      }
+    }
+
     function formOf(data) {
       const form = {
         upstreamMode: data.settings.upstreamMode ?? 'custom',
@@ -394,6 +421,10 @@ window.__ModuleLoader__.load({
       const [tokenLabel, setTokenLabel] = React.useState('')
       const [created, setCreated] = React.useState('')
       const [reportPath, setReportPath] = React.useState('')
+      // 自动保存是面板本地偏好（不改服务端设置），默认开启；关闭后只能用「保存」按钮。
+      const [autoSave, setAutoSave] = React.useState(readAutoSave)
+      const [dirty, setDirty] = React.useState(0)
+      const dirtyRef = React.useRef(0)
 
       const applySnapshot = (data, keepForm = false) => {
         if (!data || typeof data !== 'object' || !data.settings || typeof data.settings !== 'object') return
@@ -466,7 +497,24 @@ window.__ModuleLoader__.load({
         return body
       }
 
-      const save = () => run('save', () => post('/settings', payload()), t('saved'))
+      const save = async () => {
+        const target = dirtyRef.current
+        await run('save', () => post('/settings', payload()), t('saved'))
+        // 保存完成（成败都算）后清空脏标记，避免自动保存重试同一个坏值。
+        if (dirtyRef.current === target) {
+          dirtyRef.current = 0
+          setDirty(0)
+        }
+      }
+      // 自动保存：改动停止 800ms 后落盘；关闭开关就只认「保存」按钮。
+      React.useEffect(() => {
+        if (!autoSave || dirty === 0 || busy !== '') return undefined
+        const timer = window.setTimeout(() => {
+          if (dirtyRef.current !== dirty) return
+          save()
+        }, 800)
+        return () => window.clearTimeout(timer)
+      }, [autoSave, dirty, busy])
       const test = () =>
         run(
           'test',
@@ -570,8 +618,18 @@ window.__ModuleLoader__.load({
         return h('div', { style: { padding: '16px', fontSize: '13px' } }, error !== '' ? error : '…')
       }
 
-      const set = (key) => (event) => setForm({ ...form, [key]: event.target.value })
-      const setCheck = (key) => (event) => setForm({ ...form, [key]: event.target.checked })
+      const markDirty = () => {
+        dirtyRef.current += 1
+        setDirty(dirtyRef.current)
+      }
+      const set = (key) => (event) => {
+        setForm({ ...form, [key]: event.target.value })
+        markDirty()
+      }
+      const setCheck = (key) => (event) => {
+        setForm({ ...form, [key]: event.target.checked })
+        markDirty()
+      }
       const modelOptions = Array.from(new Set([...snapshot.models, snapshot.settings.model].filter(Boolean)))
       const num = (field, label, enabled = true) =>
         h(
@@ -619,7 +677,10 @@ window.__ModuleLoader__.load({
             key: value,
             style: form.upstreamMode === value ? s.primary : s.button,
             disabled: busy !== '',
-            onClick: () => setForm({ ...form, upstreamMode: value }),
+            onClick: () => {
+              setForm({ ...form, upstreamMode: value })
+              markDirty()
+            },
           },
           label,
         )
@@ -677,6 +738,27 @@ window.__ModuleLoader__.load({
           h('div', { style: { marginTop: '6px' } }, statusBadge),
         ),
 
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '12px', fontSize: '12px' } },
+          h(
+            'label',
+            { style: { display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' } },
+            h('input', {
+              type: 'checkbox',
+              checked: autoSave,
+              onChange: (event) => {
+                const next = event.target.checked
+                setAutoSave(next)
+                writeAutoSave(next)
+              },
+            }),
+            h('span', null, t('autoSave')),
+          ),
+          h('span', { style: s.muted }, autoSave ? t('autoSaveOn') : t('autoSaveOff')),
+          autoSave && dirty > 0 ? h('span', { style: s.muted }, t('autoSavePending')) : null,
+        ),
+
         notice !== '' ? h('div', { style: { ...s.muted, marginBottom: '10px' } }, notice) : null,
         error !== ''
           ? h('div', { style: { fontSize: '12px', color: 'var(--dsw-alias-state-danger-primary, #d1242f)', marginBottom: '10px' } }, error)
@@ -690,7 +772,7 @@ window.__ModuleLoader__.load({
           quickRow('quick-base', t('quickBase'), endpointBase),
           quickRow('quick-model', t('quickModel'), effectiveModel),
           form.pinProvider === true && form.dshProvider !== ''
-            ? quickRow('quick-provider', t('pinnedProviderLabel'), form.dshProvider)
+            ? quickRow('quick-provider', t('pinProviderLabel'), form.dshProvider)
             : null,
         ),
 
@@ -715,7 +797,7 @@ window.__ModuleLoader__.load({
                   { style: s.row },
                   h(
                     'div',
-                    { style: { flex: '1 1 180px' } },
+                    { style: { flex: '1 1 100%' } },
                     h('label', { style: s.label }, t('dshProvider')),
                     h(
                       'select',
@@ -727,22 +809,8 @@ window.__ModuleLoader__.load({
                       dshProviders.map((item) => h('option', { key: item.id, value: item.id }, `${item.name}（${item.id}）`)),
                     ),
                   ),
-                  h(
-                    'div',
-                    { style: { flex: '1 1 220px' } },
-                    h('label', { style: s.label }, t('dshModel')),
-                    h(
-                      'select',
-                      { style: s.select, value: form.dshModel, onChange: set('dshModel') },
-                      h('option', { value: '' }, t('dshAuto')),
-                      form.dshModel !== '' && !dshModelsOfProvider.some((item) => item.id === form.dshModel)
-                        ? h('option', { key: 'saved-dsh', value: form.dshModel }, `${form.dshModel}${t('savedTag')}`)
-                        : null,
-                      dshModelsOfProvider.map((item) => h('option', { key: `${item.provider}/${item.id}`, value: item.id }, item.name ?? item.id)),
-                    ),
-                  ),
-                  h('button', { style: s.button, disabled: busy !== '', onClick: refreshDsh }, t('refreshDsh')),
                 ),
+                h('div', { style: { ...s.muted, marginTop: '-4px', marginBottom: '10px' } }, t('modelElsewhereHint')),
                 h(
                   'label',
                   { key: 'pin-provider', style: { display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 10, cursor: 'pointer' } },

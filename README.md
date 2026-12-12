@@ -77,6 +77,10 @@ DSH 里可能同时配置了多个提供方，中继不会在它们之间静默�
 | `fixedPort` | 0 | 额外在 `127.0.0.1:<端口>` 独立监听同一套端点；0 = 关闭，只跟随 DSH Web 端口 |
 | `pinModel` | false | 固定 DSH 模式选定的 `dshProvider` / `dshModel`：不依赖模型清单刷新，调用方传的模型名不再校验 |
 | `pinProvider` | false | 固定 DSH 模式的提供方：所有请求只走 `dshProvider`，不再按调用方的模型名切池（订阅池与按余额计费的池不会混用） |
+
+面板里「自动保存」是本地偏好（存 `localStorage` 的 `dsh-ai-relay.auto-save`，默认开启）：
+改动停止约 0.8 秒后自动提交保存；关掉后只能用每张卡片里的「保存」按钮手动提交。
+模型选择只在「模型」卡片里做，「上游连接」卡片只负责上游方式与提供方，不再重复出现模型下拉。
 | `qps` / `qpsGlobal` | 0 | 单令牌 / 全站每秒请求数；0 不限 |
 | `maxConcurrent` | 8 | 同时转发中的请求数上限，超出返回 429 |
 | `breakerThreshold` / `breakerCooldownMs` | 5 / 60000 | 上游连续失败几次后熔断（503）及熔断时长；0 关闭 |
