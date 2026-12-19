@@ -1,13 +1,34 @@
 {
   "name": "dsh-ai-relay",
-"version": "0.4.2",
-  "private": true,
+  "version": "0.4.2",
   "type": "module",
+  "license": "MIT",
+  "author": "wioaa",
+  "homepage": "https://github.com/wioaa/dsh-ai-relay#readme",
+  "bugs": {
+    "url": "https://github.com/wioaa/dsh-ai-relay/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wioaa/dsh-ai-relay.git"
+  },
+  "keywords": [
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "openai-compatible",
+    "relay"
+  ],
+  "scripts": {
+    "test": "node --test tests/index.test.mjs tests/client.test.mjs"
+  },
   "description": "把 AI 服务经 DSH 中转给本机程序：可直接复用 DSH 自己配置的模型服务（不碰 Key），也可自定义上游地址与 Key；内置模型选择、QPS/并发/每日与累计用量限额、熔断、调用审计，以及刷新失败提示、自愈重启与错误报告。",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
@@ -16,8 +37,8 @@
     "cordis.patch.yml",
     "icon.svg",
     "locale/",
-    "README.md",
-    "package.json"
+    "LICENSE",
+    "README.md"
   ],
   "dsh": {
     "bundle": {
@@ -32,5 +53,4 @@
     }
   }
 }
-
 

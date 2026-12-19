@@ -10,25 +10,8 @@
 - insert:
     - id: ai-relay
       name: dsh-ai-relay
-      config:
-        upstreamBaseUrl: 'https://api.deepseek.com'
-        model: 'deepseek-chat'
-        routePrefix: '/v1'
-        clientToken: 'local-relay-token'
-        apiKeyFile: '~/.dsh/ai-relay.key'
-        apiKey: ''
-        timeoutMs: 180000
-        maxBodyBytes: 8388608
-        qps: 0
-        qpsGlobal: 0
-        maxConcurrent: 8
-        breakerThreshold: 5
-        breakerCooldownMs: 60000
-        dailyRequests: 0
-        dailyTokens: 0
-        totalRequests: 0
-        totalTokens: 0
-        globalDailyRequests: 0
-        globalDailyTokens: 0
-        globalTotalRequests: 0
-        globalTotalTokens: 0
+      # 注意：这里不要写任何默认配置项。bundle 的 insert.config 每次启动都会原样交给
+      # apply()，若在此写 upstreamBaseUrl / qps / clientToken 等默认值，会被当成
+      # 「用户显式配置」覆盖面板保存到 ~/.dsh/ai-relay.json 的设置（旧版还会在首次
+      # 启动种下公开的默认令牌）。默认值统一由 index.js 的 DEFAULTS 提供；确实要覆盖
+      # 请在用户自己的 profile patch 里写，那里才是真正的显式配置。

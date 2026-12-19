@@ -425,18 +425,37 @@ window.__ModuleLoader__.load({
       const [autoSave, setAutoSave] = React.useState(readAutoSave)
       const [dirty, setDirty] = React.useState(0)
       const dirtyRef = React.useRef(0)
+      // 面板本地编辑按字段打序号：服务端快照回填时，只覆盖未被用户改过的字段。
+      const editsRef = React.useRef({})
+      const editSeqRef = React.useRef(0)
+      const savedSeqRef = React.useRef(0)
 
-      const applySnapshot = (data, keepForm = false) => {
+      const applySnapshot = (data, keepForm = false, sinceSeq = 0) => {
         if (!data || typeof data !== 'object' || !data.settings || typeof data.settings !== 'object') return
         setSnapshot(data)
-        if (!keepForm) setForm(formOf(data))
+        if (!keepForm) {
+          editsRef.current = {}
+          savedSeqRef.current = editSeqRef.current
+          setForm(formOf(data))
+          return
+        }
+        if (sinceSeq > savedSeqRef.current) savedSeqRef.current = sinceSeq
+        const serverForm = formOf(data)
+        const editedAt = { ...editsRef.current }
+        setForm((prev) => {
+          const next = { ...serverForm }
+          for (const key of Object.keys(serverForm)) {
+            if ((editedAt[key] ?? 0) > sinceSeq) next[key] = prev[key]
+          }
+          return next
+        })
       }
 
-      const load = React.useCallback(async () => {
+      const load = React.useCallback(async (keepForm = false) => {
         let lastCause = null
         for (let attempt = 0; attempt < 3; attempt += 1) {
           try {
-            applySnapshot(await call('/state'))
+            applySnapshot(await call('/state'), keepForm === true, savedSeqRef.current)
             setError('')
             return true
           } catch (cause) {
@@ -461,8 +480,9 @@ window.__ModuleLoader__.load({
         setBusy(key)
         try {
           const result = await action()
-          if (result !== undefined && result !== null) applySnapshot(result, options.keepForm === true)
-          else await load()
+          if (result !== undefined && result !== null) {
+            applySnapshot(result, options.keepForm === true, options.sinceSeq ?? savedSeqRef.current)
+          } else await load(options.keepForm === true)
           if (successText !== undefined) flash(successText)
           setError('')
         } catch (cause) {
@@ -499,7 +519,8 @@ window.__ModuleLoader__.load({
 
       const save = async () => {
         const target = dirtyRef.current
-        await run('save', () => post('/settings', payload()), t('saved'))
+        const sinceSeq = editSeqRef.current
+        await run('save', () => post('/settings', payload()), t('saved'), { keepForm: true, sinceSeq })
         // 保存完成（成败都算）后清空脏标记，避免自动保存重试同一个坏值。
         if (dirtyRef.current === target) {
           dirtyRef.current = 0
@@ -570,6 +591,7 @@ window.__ModuleLoader__.load({
             return null
           },
           undefined,
+          { keepForm: true },
         )
       const createToken = () =>
         run(
@@ -622,13 +644,20 @@ window.__ModuleLoader__.load({
         dirtyRef.current += 1
         setDirty(dirtyRef.current)
       }
-      const set = (key) => (event) => {
-        setForm({ ...form, [key]: event.target.value })
+      const markEdited = (key) => {
+        editSeqRef.current += 1
+        editsRef.current[key] = editSeqRef.current
         markDirty()
       }
+      const set = (key) => (event) => {
+        const value = event.target.value
+        setForm((prev) => ({ ...prev, [key]: value }))
+        markEdited(key)
+      }
       const setCheck = (key) => (event) => {
-        setForm({ ...form, [key]: event.target.checked })
-        markDirty()
+        const checked = event.target.checked
+        setForm((prev) => ({ ...prev, [key]: checked }))
+        markEdited(key)
       }
       const modelOptions = Array.from(new Set([...snapshot.models, snapshot.settings.model].filter(Boolean)))
       const num = (field, label, enabled = true) =>
@@ -678,8 +707,8 @@ window.__ModuleLoader__.load({
             style: form.upstreamMode === value ? s.primary : s.button,
             disabled: busy !== '',
             onClick: () => {
-              setForm({ ...form, upstreamMode: value })
-              markDirty()
+              setForm((prev) => ({ ...prev, upstreamMode: value }))
+              markEdited('upstreamMode')
             },
           },
           label,
@@ -1115,7 +1144,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { ...s.row, marginTop: '8px' } },
-            h('button', { style: s.button, disabled: busy !== '', onClick: load }, t('retry')),
+            h('button', { style: s.button, disabled: busy !== '', onClick: () => load(true) }, t('retry')),
             h('button', { style: s.button, disabled: busy !== '', onClick: restartRelay }, busy === 'restart' ? t('restarting') : t('restartRelay')),
             h('button', { style: s.button, disabled: busy !== '', onClick: generateReport }, busy === 'report' ? t('generating') : t('genReport')),
           ),

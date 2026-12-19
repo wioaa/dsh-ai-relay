@@ -103,6 +103,8 @@ const STORE_FILE = join(homedir(), '.dsh', 'ai-relay.json')
 const KEY_FILE = join(homedir(), '.dsh', 'ai-relay.key')
 const SETTINGS_NS = 'dsh-ai-relay'
 const RECENT_LIMIT = 30
+/** 旧版 bundle 内置的公开默认令牌：启动时视同不存在，并移除对应的历史令牌记录。 */
+const LEGACY_DEFAULT_TOKEN = 'local-relay-token'
 
 // ---------------------------------------------------------------------------
 // 基础工具
@@ -269,6 +271,8 @@ const runtime = {
   healUntil: 0,
   watchdog: null,
   shuttingDown: false,
+  /** safe() 兜底出来的未预期路由异常（只用于自愈触发，不与会处理的上游 5xx 混在一起）。 */
+  routeFailures: [],
 }
 
 /** 把用户填的兼容根路径规范化：空表示挂在根（/chat/completions），否则形如 /v1、/relay/v1。 */
@@ -393,21 +397,34 @@ function loadState(config) {
   const existing = readStateFile()
   if (existing !== null) {
     if (existing.settings !== undefined) {
-      // config 里显式写过的键优先：改 profile 配置后重启即生效，不被旧状态文件吃掉。
-      store.settings = normalizeSettings({ ...store.settings, ...existing.settings, ...explicit })
+      // 面板保存的设置优先于 DEFAULTS；只有用户自己 profile patch / CLI 真正显式写的键
+      // （explicit）才覆盖状态文件。bundle 的 cordis.patch.yml 不写默认键（否则每次启动
+      // 都会把面板设置当成显式覆盖压回默认值）。
+      store.settings = normalizeSettings({ ...DEFAULTS, ...existing.settings, ...explicit })
     }
     if (Array.isArray(existing.tokens)) store.tokens = existing.tokens
     if (existing.daily !== undefined) store.daily = { date: today(), requests: 0, tokens: 0, ...existing.daily }
     if (existing.total !== undefined) store.total = { requests: 0, tokens: 0, since: Date.now(), ...existing.total }
   }
 
-  const legacyToken = String(config?.clientToken ?? '').trim()
-  if (store.tokens.length === 0 && !existed) {
-    const plaintext = legacyToken !== '' ? legacyToken : `relay_${randomBytes(16).toString('hex')}`
-    store.tokens = [newTokenRecord(DEFAULT_TOKEN_LABEL, plaintext)]
-    if (legacyToken === '') console.log('[ai-relay] 已生成默认访问令牌（可在设置页查看/重建）')
-    saveState(true)
+  // 旧版内置的 'local-relay-token' 是公开字面量：升级后一律移除对应记录，不再接受它。
+  const legacyHash = hashToken(LEGACY_DEFAULT_TOKEN)
+  const kept = store.tokens.filter((token) => token?.hash !== legacyHash)
+  let stateChanged = kept.length !== store.tokens.length
+  if (stateChanged) {
+    store.tokens = kept
+    console.warn('[ai-relay] 已移除旧版公开默认令牌 local-relay-token；请到设置页「访问令牌」里新建随机令牌')
   }
+
+  // clientToken 只在首次启动（还没有状态文件）时作为迁移来源；公开占位符不算配置。
+  const rawLegacy = String(config?.clientToken ?? '').trim()
+  const legacyToken = rawLegacy === LEGACY_DEFAULT_TOKEN ? '' : rawLegacy
+  if (store.tokens.length === 0 && !existed && legacyToken !== '') {
+    store.tokens = [newTokenRecord(DEFAULT_TOKEN_LABEL, legacyToken)]
+    stateChanged = true
+  }
+  // 不再自动生成无人知晓、也无法在面板查看的随机默认令牌：首次使用请在面板新建令牌。
+  if (stateChanged) saveState(true)
 
   if (store.settings.apiKeyFile === '') store.settings.apiKeyFile = KEY_FILE
   rollDaily()
@@ -441,27 +458,34 @@ function hasApiKey() {
 const tokenBuckets = new Map()
 const globalBucket = { stamps: [] }
 
-function slideHit(bucket, limit, now) {
+function slidePrune(bucket, now) {
   for (let index = bucket.stamps.length - 1; index >= 0; index -= 1) {
     if (now - bucket.stamps[index] >= 1000) bucket.stamps.splice(index, 1)
   }
-  if (limit > 0 && bucket.stamps.length >= limit) return false
-  bucket.stamps.push(now)
-  return true
+}
+
+function slideAllows(bucket, limit, now) {
+  slidePrune(bucket, now)
+  return limit <= 0 || bucket.stamps.length < limit
 }
 
 function enforceQps(token) {
   if (!store.settings.rateLimitEnabled) return null
   const now = Date.now()
-  const { qpsGlobal } = store.settings
-  if (qpsGlobal > 0 && !slideHit(globalBucket, qpsGlobal, now)) {
+  const { qpsGlobal, qps } = store.settings
+  const bucket = tokenBuckets.get(token.id) ?? { stamps: [] }
+  // 先只检查、全部通过后再记账：被拒绝的请求不能消耗另一维度的配额。
+  if (qpsGlobal > 0 && !slideAllows(globalBucket, qpsGlobal, now)) {
     return `全局请求过于频繁：上限 ${qpsGlobal} 次/秒`
   }
-  const limit = store.settings.qps
-  if (limit <= 0) return null
-  const bucket = tokenBuckets.get(token.id) ?? { stamps: [] }
-  tokenBuckets.set(token.id, bucket)
-  if (!slideHit(bucket, limit, now)) return `请求过于频繁：上限 ${limit} 次/秒`
+  if (qps > 0 && !slideAllows(bucket, qps, now)) {
+    return `请求过于频繁：上限 ${qps} 次/秒`
+  }
+  if (qpsGlobal > 0) globalBucket.stamps.push(now)
+  if (qps > 0) {
+    tokenBuckets.set(token.id, bucket)
+    bucket.stamps.push(now)
+  }
   return null
 }
 
@@ -809,8 +833,12 @@ function tokenUsagePayload(usage) {
 }
 
 function writeSse(response, payload) {
-  if (response.writableEnded) return
-  response.write(`data: ${JSON.stringify(payload)}\n\n`)
+  if (response.writableEnded || response.destroyed) return
+  try {
+    response.write(`data: ${JSON.stringify(payload)}\n\n`)
+  } catch {
+    // 客户端已断开
+  }
 }
 
 async function forwardViaDsh({ response, path, raw, token, startedAt }) {
@@ -930,8 +958,27 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
   else if (Array.isArray(body.stop) && body.stop.length > 0) options.stop = body.stop.map(String)
 
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(new Error('dsh upstream timeout')), settings.timeoutMs)
+  let timedOut = false
+  let clientGone = false
+  const armIdleTimer = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort(new Error('dsh upstream idle timeout'))
+    }, settings.timeoutMs)
+  }
+  let timer = null
+  armIdleTimer()
   options.signal = controller.signal
+
+  // 客户端断开时立刻中止上游生成（与自定义转发路径一致），避免继续消耗令牌并占着并发槽。
+  const cancelIfGone = () => {
+    if (response.writableEnded) return
+    clientGone = true
+    controller.abort(new Error('client disconnected'))
+  }
+  if (response.destroyed && !response.writableEnded) cancelIfGone()
+  else response.on('close', cancelIfGone)
 
   const id = `chatcmpl-${randomBytes(8).toString('hex')}`
   const created = Math.floor(Date.now() / 1000)
@@ -945,6 +992,7 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
   try {
     const stream = llmService.stream(options)
     if (wantStream) {
+      if (clientGone) throw new Error('client disconnected')
       response.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-store',
@@ -961,6 +1009,8 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
       })
     }
     for await (const chunk of stream) {
+      if (clientGone) break
+      armIdleTimer()
       if (chunk.type === 'text-delta') {
         text += chunk.text
         if (wantStream) {
@@ -987,40 +1037,73 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
     clearTimeout(timer)
   }
 
+  if (clientGone || (response.destroyed && !response.writableEnded)) {
+    // 客户端主动取消：不算上游失败（不熔断、不记错误报告），也不记调用次数/用量。
+    pushRecent({ at: Date.now(), path, status: 499, ms: Date.now() - startedAt, token: token.label, outcome: '客户端断开，已取消上游生成' })
+    if (!response.writableEnded && !response.destroyed) {
+      try {
+        response.end()
+      } catch {
+        // 连接已断开
+      }
+    }
+    return
+  }
+  if (timedOut) failure = { code: 'timeout', message: failure?.message ?? 'DSH 上游空闲超时' }
+
   const usedTokens = usagePayload === null ? 0 : usagePayload.total_tokens
   const ms = Date.now() - startedAt
 
   if (failure !== null) {
-    noteUpstreamResult(false)
+    const isTimeout = failure.code === 'timeout'
+    const isDshAborted = failure.code === 'aborted'
+    // 本地空闲超时与 DSH 自身的 aborted 不算「上游连续失败」，避免误熔断。
+    if (!isTimeout && !isDshAborted) noteUpstreamResult(false)
     recordUsage(token, usedTokens)
-    const status = failure.code === 'aborted' ? 499 : 502
-    if (failure.code !== 'aborted') {
-      recordError('upstream:dsh', new Error(`DSH 模型调用失败：${failure.code} ${failure.message}`))
+    const status = isTimeout ? 504 : isDshAborted ? 499 : 502
+    if (!isDshAborted) {
+      recordError(isTimeout ? 'upstream:dsh:timeout' : 'upstream:dsh', new Error(`DSH 模型调用失败：${failure.code} ${failure.message}`))
     }
-    pushRecent({ at: Date.now(), path, status, ms, token: token.label, outcome: `DSH ${failure.code}` })
+    pushRecent({
+      at: Date.now(),
+      path,
+      status,
+      ms,
+      token: token.label,
+      outcome: isTimeout ? 'DSH 上游空闲超时' : `DSH ${failure.code}`,
+    })
     const message = String(failure.message ?? '')
-    const compatHint = /MissingSessionID|x-opencode-session/i.test(message)
-      ? '。该提供方要求稳定的会话头：本插件已把派生的 sessionId 随请求交给 DSH，若仍报此错，说明当前 DSH 版本的该适配器不发送 x-opencode-session——改用「上游连接 → 自定义转发」直连该端点'
-      : /isn't included|not included in OpenCode Go|model_not_found/i.test(message)
-        ? '。该模型不在当前订阅的计划里：在面板里换一个计划内的模型 id（见上游 /v1/models 清单）'
-        : ''
+    const compatHint = isTimeout
+      ? ''
+      : /MissingSessionID|x-opencode-session/i.test(message)
+        ? '。该提供方要求稳定的会话头：本插件已把派生的 sessionId 随请求交给 DSH，若仍报此错，说明当前 DSH 版本的该适配器不发送 x-opencode-session——改用「上游连接 → 自定义转发」直连该端点'
+        : /isn't included|not included in OpenCode Go|model_not_found/i.test(message)
+          ? '。该模型不在当前订阅的计划里：在面板里换一个计划内的模型 id（见上游 /v1/models 清单）'
+          : ''
+    const fullMessage = `dsh-ai-relay: DSH 模型调用失败：${failure.code} ${failure.message}${compatHint}`
     if (!headersSent) {
       return apiError(
         response,
         status === 499 ? 502 : status,
-        `dsh-ai-relay: DSH 模型调用失败：${failure.code} ${failure.message}${compatHint}`,
-        'upstream_error',
+        fullMessage,
+        isTimeout ? 'upstream_timeout' : 'upstream_error',
       )
     }
-    writeSse(response, {
-      id,
-      object: 'chat.completion.chunk',
-      created,
-      model: modelName,
-      choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-      error: { type: 'upstream_error', code: failure.code, message: failure.message },
+    // 已发 SSE 头：用独立的 error 事件显式报错，不再伪造 finish_reason 'stop' 让客户端误判成功。
+    const frame = JSON.stringify({
+      error: {
+        type: isTimeout ? 'upstream_timeout' : 'upstream_error',
+        code: failure.code,
+        message: fullMessage,
+      },
     })
-    response.end('data: [DONE]\n\n')
+    try {
+      if (!response.writableEnded && !response.destroyed) {
+        response.end(`event: error\ndata: ${frame}\n\ndata: [DONE]\n\n`)
+      }
+    } catch {
+      // 连接已断开
+    }
     return
   }
 
@@ -1045,7 +1128,13 @@ async function forwardViaDsh({ response, path, raw, token, startedAt }) {
       choices: [{ index: 0, delta: {}, finish_reason: openAiFinishReason(finish) }],
       ...(usagePayload === null ? {} : { usage: usagePayload }),
     })
-    response.end('data: [DONE]\n\n')
+    if (!response.writableEnded && !response.destroyed) {
+      try {
+        response.end('data: [DONE]\n\n')
+      } catch {
+        // 连接已断开
+      }
+    }
   } else {
     sendJson(response, 200, {
       id,
@@ -1076,7 +1165,6 @@ async function handleDshModels(request, response) {
     active: { provider: store.settings.dshProvider, model: store.settings.dshModel, force: store.settings.forceModel },
   })
 }
-
 async function handleForward(request, response, path) {
   const auth = authenticate(request)
   if (!auth.ok) {
@@ -1514,39 +1602,60 @@ async function fixedDispatch(request, response) {
   }
 }
 
+let fixedServerQueue = Promise.resolve()
+
+/** 串行执行固定端口的起停，避免「启动中途又被改成另一个端口/关闭」互相覆盖。 */
+function queueFixedServer(task) {
+  const next = fixedServerQueue.then(task, task)
+  fixedServerQueue = next.catch(() => {})
+  return next
+}
+
 function stopFixedServer() {
   const server = fixedServer.server
   fixedServer.server = null
   fixedServer.error = null
   fixedServer.port = 0
   if (server === null) return Promise.resolve()
-  return new Promise((resolve) => server.close(() => resolve()))
+  return new Promise((resolve) => {
+    try {
+      server.close(() => resolve())
+    } catch {
+      resolve()
+    }
+  })
 }
 
 /** 按当前设置起停固定端口服务；端口被占用时只记错误，不影响 DSH 路由。 */
-async function refreshFixedServer() {
-  const desired = Math.min(65535, Math.max(0, Math.floor(Number(store.settings.fixedPort) || 0)))
-  if (desired === 0) {
+function refreshFixedServer() {
+  return queueFixedServer(async () => {
+    if (runtime.shuttingDown) {
+      await stopFixedServer()
+      return
+    }
+    const desired = Math.min(65535, Math.max(0, Math.floor(Number(store.settings.fixedPort) || 0)))
+    if (desired === 0) {
+      await stopFixedServer()
+      return
+    }
+    if (fixedServer.server !== null && fixedServer.port === desired) return
     await stopFixedServer()
-    return
-  }
-  if (fixedServer.server !== null && fixedServer.port === desired) return
-  await stopFixedServer()
-  const server = createServer((request, response) => {
-    void fixedDispatch(request, response)
-  })
-  await new Promise((resolve) => {
-    server.once('error', (error) => {
-      fixedServer.error = error?.code === 'EADDRINUSE' ? `端口 ${desired} 已被其它程序占用` : String(error?.message ?? error)
-      console.warn(`[ai-relay] 固定端口 ${desired} 启动失败：${fixedServer.error}`)
-      resolve()
+    const server = createServer((request, response) => {
+      void fixedDispatch(request, response)
     })
-    server.listen(desired, '127.0.0.1', () => {
-      fixedServer.server = server
-      fixedServer.port = desired
-      fixedServer.error = null
-      console.log(`[ai-relay] 固定端口已监听 http://127.0.0.1:${desired}`)
-      resolve()
+    await new Promise((resolve) => {
+      server.once('error', (error) => {
+        fixedServer.error = error?.code === 'EADDRINUSE' ? `端口 ${desired} 已被其它程序占用` : String(error?.message ?? error)
+        console.warn(`[ai-relay] 固定端口 ${desired} 启动失败：${fixedServer.error}`)
+        resolve()
+      })
+      server.listen(desired, '127.0.0.1', () => {
+        fixedServer.server = server
+        fixedServer.port = desired
+        fixedServer.error = null
+        console.log(`[ai-relay] 固定端口已监听 http://127.0.0.1:${desired}`)
+        resolve()
+      })
     })
   })
 }
@@ -1915,7 +2024,7 @@ function diagnosticsPayload(request) {
       lastRestartAt: runtime.lastRestartAt === 0 ? 0 : new Date(runtime.lastRestartAt).toISOString(),
       lastReportPath: runtime.lastReportPath,
     },
-    recent: guard.recent.slice(-20),
+    recent: guard.recent.slice(0, 20),
     reportDir: LOG_DIR,
     origin: webOrigin(request),
   }
@@ -2015,10 +2124,16 @@ function safe(label, handler) {
       await handler(request, response)
     } catch (error) {
       recordError(`route:${label}`, error)
-      const recentFailures = guard.recent.filter(
-        (item) => Date.now() - item.at < 10_000 && item.status >= 500 && item.status !== 503,
-      )
-      if (recentFailures.length >= 3) restartRelay(`10 秒内 ${recentFailures.length} 次 500：${label}`, error)
+      // 只统计 safe() 兜底出来的未预期路由异常；业务层已处理的上游 5xx / 超时不参与自愈计数。
+      const now = Date.now()
+      runtime.routeFailures.push({ at: now, path: label })
+      runtime.routeFailures = runtime.routeFailures.filter((item) => now - item.at < 10_000)
+      const recentFailures = runtime.routeFailures.length
+      if (recentFailures >= 3) {
+        if (restartRelay(`10 秒内 ${recentFailures} 次未预期异常：${label}`, error)) {
+          runtime.routeFailures = []
+        }
+      }
       if (response.headersSent) {
         try {
           response.end()
@@ -2253,7 +2368,7 @@ export function apply(ctx, config = {}) {
       return () => {
         runtime.shuttingDown = true
         stopWatchdog()
-        void stopFixedServer()
+        void queueFixedServer(() => stopFixedServer())
         remountForward = null
         for (const dispose of forwardDisposers) dispose()
         for (const dispose of disposers) dispose()
