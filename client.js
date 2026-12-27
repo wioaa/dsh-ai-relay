@@ -4,6 +4,107 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
+    const TOOLBOX_REGISTRY_KEY = "__dshWioaaToolboxV1";
+    function toolPanelRegistry() {
+      let existing = globalThis[TOOLBOX_REGISTRY_KEY]
+      if (existing) return existing
+      const tools = new Map()
+      const hubs = new Set()
+      const listeners = new Set()
+      let snapshot = []
+      let registrations = 0
+
+      const notify = () => {
+        snapshot = Array.from(tools.values()).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id))
+        for (const listener of Array.from(listeners)) {
+          try {
+            listener()
+          } catch (error) {
+            console.error('[wioaa-toolbox] panel listener failed', error)
+          }
+        }
+      }
+
+      const unmountStandalone = (entry) => {
+        if (!entry.standaloneDispose) return
+        const dispose = entry.standaloneDispose
+        entry.standaloneDispose = null
+        dispose()
+      }
+
+      const sync = (entry) => {
+        if (!tools.has(entry.id)) return
+        try {
+          if (hubs.size > 0) {
+            unmountStandalone(entry)
+          } else if (!entry.standaloneDispose) {
+            const dispose = entry.mountStandalone()
+            entry.standaloneDispose = typeof dispose === 'function' ? dispose : () => {}
+          }
+        } catch (error) {
+          console.error('[wioaa-toolbox] panel registration failed', entry.id, error)
+        }
+      }
+
+      const created = {
+        version: 1,
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
+        getSnapshot() {
+          return snapshot
+        },
+        hasHub() {
+          return hubs.size > 0
+        },
+        registerTool(entry) {
+          if (!entry || typeof entry.id !== 'string' || typeof entry.render !== 'function' || typeof entry.mountStandalone !== 'function') {
+            throw new TypeError('Invalid tool panel entry')
+          }
+          if (tools.has(entry.id)) throw new Error('Duplicate tool panel: ' + entry.id)
+          const registered = { ...entry, registrationId: ++registrations, standaloneDispose: null }
+          tools.set(entry.id, registered)
+          sync(registered)
+          notify()
+          let active = true
+          return () => {
+            if (!active) return
+            active = false
+            if (tools.get(entry.id) === registered) tools.delete(entry.id)
+            try {
+              unmountStandalone(registered)
+            } catch (error) {
+              console.error('[wioaa-toolbox] standalone cleanup failed', entry.id, error)
+            } finally {
+              notify()
+            }
+          }
+        },
+        registerHub(id) {
+          if (typeof id !== 'string' || id === '') throw new TypeError('Hub id is required')
+          if (hubs.has(id)) throw new Error('Duplicate tool hub: ' + id)
+          hubs.add(id)
+          for (const entry of tools.values()) sync(entry)
+          notify()
+          let active = true
+          return () => {
+            if (!active) return
+            active = false
+            hubs.delete(id)
+            if (hubs.size === 0) {
+              for (const entry of tools.values()) sync(entry)
+            }
+            notify()
+          }
+        },
+      }
+      Object.defineProperty(globalThis, TOOLBOX_REGISTRY_KEY, { value: created, configurable: true, enumerable: false, writable: false })
+      return created
+    }
+
     const API = '/dsh-ai-relay'
 
     const zh = {
@@ -1158,18 +1259,30 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register('dsh-ai-relay', { zh, en }), 'ai-relay: dictionaries')
         const t = ctx.locale.bind('dsh-ai-relay')
 
-        ctx.slots.inject('settings.section', () =>
-          ctx.slots.register(
-            {
-              name: 'settings.section',
+        ctx.effect(
+          () =>
+            toolPanelRegistry().registerTool({
               id: 'ai-relay',
               order: 62,
               label: () => t('nav'),
-              locale: 'dsh-ai-relay',
-              inject: () => ({ t }),
-            },
-            Panel,
-          ),
+              description: () => t('title'),
+              render: () => h(Panel, { t }),
+              mountStandalone: () =>
+                ctx.slots.inject('settings.section', () =>
+                  ctx.slots.register(
+                    {
+                      name: 'settings.section',
+                      id: 'ai-relay',
+                      order: 62,
+                      label: () => t('nav'),
+                      locale: 'dsh-ai-relay',
+                      inject: () => ({ t }),
+                    },
+                    Panel,
+                  ),
+                ),
+            }),
+          'ai-relay: toolbox panel',
         )
       },
     }

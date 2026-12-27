@@ -24,10 +24,12 @@
 需要能加载 `dsh.bundle` 的 DeepSeek Harness。插件没有构建步骤、原生依赖或运行时 npm 依赖。
 
 - **通过 GitHub 源安装**：在支持 GitHub 源的 DSH 插件管理器中添加 `https://github.com/wioaa/dsh-ai-relay`，启用后打开 **设置 → AI 接口转发**。
-- **离线包**：从 [Releases](https://github.com/wioaa/dsh-ai-relay/releases) 下载 `dsh-ai-relay-0.4.2.tgz`，在 DSH 中按本地插件包安装。
+- **离线包**：从 [Releases](https://github.com/wioaa/dsh-ai-relay/releases) 下载 `dsh-ai-relay-0.4.3.tgz`，在 DSH 中按本地插件包安装。
 - **首次使用**：确认上游方式，保存配置，再到「访问令牌」新建随机令牌。不要使用旧版的公开默认令牌，它已被拒绝。
 
-已在 DSH Desktop `0.3.0-rc.4` 上验证开发版本。安装包名是 `dsh-ai-relay`。
+已在 DSH Desktop `0.3.0-rc.4` 与 `0.4.0-rc.1` 上验证（`0.4.0-rc.1` 下由 Wioaa Toolbox 嵌入的完整面板已实机渲染，`0.4.3` 的 15 项客户端/宿主回归全部通过）。安装包名是 `dsh-ai-relay`。
+
+安装并启用 **Wioaa Toolbox** 时，完整的原设置面板会收进 **设置 → 插件工具栏 → AI 接口转发**，不再单独占用设置栏；停用工具箱后自动恢复 **设置 → AI 接口转发**。接口、令牌管理和配置存储不变。
 
 ## 模型路由
 
